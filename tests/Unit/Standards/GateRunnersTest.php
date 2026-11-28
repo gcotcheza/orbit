@@ -29,6 +29,7 @@ final class GateRunnersTest extends TestCase
         'the browser gate end to end against a fake docker',
         'the mutant harness cap ends what ignores term',
         'image tags',
+        'stock images at their package floors',
         'deploy mutants',
         'composer advisories',
         'deptrac',
