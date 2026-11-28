@@ -376,6 +376,12 @@ if [ "$unresolved" != 0 ]; then
     gate_fail 1
 fi
 
+step 'Stock images at their package floors (scripts/stock-image-floors.sh)'
+# Built in both runners, as the overlay builds app. docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors
+bash -- "$here/scripts/apk-floors-test.sh" "$here"
+docker compose build web
+bash -- "$here/scripts/stock-image-floors.sh" orbit/web:ci
+
 step 'Deploy mutants (scripts/deploy-mutants.sh)'
 # A host step, like the harness it breaks: every guard in deploy-test.sh must go
 # red once, and a mutation that changed no file counts as missed.

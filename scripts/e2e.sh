@@ -16,7 +16,7 @@
 #
 #   1. generate its env in /run/orbit-e2e if it is not there (fresh APP_KEY, throwaway database
 #      password, a seeded login that exists nowhere else)
-#   2. build the sandbox's own image, `orbit/app:e2e`, and make sure vendor/,
+#   2. build the sandbox's own images (`orbit/app:e2e`, `orbit/web:e2e`), and make sure vendor/,
 #      node_modules/ and public/build/ are present
 #   3. `up -d --wait` the orbit-e2e stack on 127.0.0.1:3185
 #   4. migrate, then seed — including the 60-day fake price backfill, so the
@@ -412,9 +412,10 @@ checkout_is_live() {
 }
 
 # Built here rather than left to `up` below, because the vendor install is a
-# one-off `docker run` against this tag and nothing else has created it.
-step 'Building the sandbox image'
-"${COMPOSE[@]}" build app
+# one-off `docker run` against this tag and nothing else has created it; web
+# because `up` builds a missing image and never a stale one.
+step 'Building the sandbox images'
+"${COMPOSE[@]}" build app web
 
 # Each waits on the marker its installer writes when it FINISHES: an empty
 # vendor/ or node_modules/ satisfies `[ -d ]` and the step then runs on nothing.

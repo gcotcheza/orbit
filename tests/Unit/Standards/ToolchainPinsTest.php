@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Tests\Unit\Standards;
 
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\Yaml\Yaml;
 use PHPUnit\Framework\Attributes\Test;
 
 /**
@@ -44,7 +45,6 @@ final class ToolchainPinsTest extends TestCase
             'node'     => $this->read('scripts/e2e.sh'),
             'postgres' => $this->read('docker-compose.e2e.yml'),
             'redis'    => $this->read('docker-compose.e2e.yml'),
-            'nginx'    => $this->read('docker-compose.e2e.yml'),
         ];
 
         foreach ($copies as $image => $copy) {
@@ -57,6 +57,22 @@ final class ToolchainPinsTest extends TestCase
                 array_values(array_unique($quoted[1])),
                 "The browser gate runs a different {$image} than docker-compose.yml pins, so it "
                 .'tests a runtime production does not have.'
+            );
+        }
+    }
+
+    /** docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors */
+    #[Test]
+    public function the_browser_gate_builds_web_from_productions_dockerfile(): void
+    {
+        foreach (['docker-compose.yml', 'docker-compose.e2e.yml'] as $file) {
+            $services = Yaml::parse($this->read($file))['services'] ?? [];
+
+            $this->assertSame(
+                './docker/web',
+                $services['web']['build']['context'] ?? null,
+                "{$file} no longer builds web from ./docker/web, so it runs a stock image "
+                .'below the package floors, or one the other file does not.'
             );
         }
     }

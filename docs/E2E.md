@@ -49,8 +49,8 @@ browser.** Not "assert the component mounted". Look at it.
 1. **Generates its env** in `/run/orbit-e2e/<project>/e2e.env` (0640 root:119, never a checkout file — card 716) — a fresh `APP_KEY`, a throwaway
    database password, and a seeded login (`e2e@orbit.test`) that exists on no
    other box. Teardown removes it; `--fresh-env` regenerates one a `--keep` run left.
-2. **Builds the sandbox image** `orbit/app:e2e` — never the `orbit/app:latest`
-   production boots — and **checks the prerequisites** it cannot make:
+2. **Builds the sandbox images** `orbit/app:e2e` and `orbit/web:e2e`
+   — never the `:latest` tags production boots — and **checks the prerequisites** it cannot make:
    `vendor/`, `node_modules/`, `public/build/`. The last two are installed only
    if missing, because this script is meant to be run twenty times an afternoon;
    `public/build/` is rebuilt when it is older than its inputs too — in a

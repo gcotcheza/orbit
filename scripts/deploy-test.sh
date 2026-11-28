@@ -248,6 +248,7 @@ write_checkout() {
     printf 'lock\n' >"${ROOT}/package-lock.json"
     printf 'base\n' >"${ROOT}/app/base.txt"
     printf 'FROM php\n' >"${ROOT}/docker/app/Dockerfile"
+    printf 'FROM nginx\n' >"${ROOT}/docker/web/Dockerfile"
     printf 'server {}\n' >"${ROOT}/deploy/nginx/flights-ghiecode.conf"
     printf 'export default {}\n' >"${ROOT}/resources/js/app.js"
     printf 'export default {}\n' >"${ROOT}/vite.config.js"
@@ -342,7 +343,7 @@ build_fixture() {
     BIN="${CASE}/bin"
     LEDGER="${CASE}/ledger"
     LOGS="${CASE}/logs"
-    mkdir -p "${ROOT}/scripts" "${ROOT}/app" "${ROOT}/docker/app" "${ROOT}/deploy/nginx" \
+    mkdir -p "${ROOT}/scripts" "${ROOT}/app" "${ROOT}/docker/app" "${ROOT}/docker/web" "${ROOT}/deploy/nginx" \
         "${ROOT}/resources/js" "${ROOT}/public/icons" "${ROOT}/public/build" \
         "${CASE}/scripts" "${BIN}" "${LOGS}"
     : >"${LEDGER}"
@@ -368,6 +369,7 @@ build_fixture() {
             composer)    printf 'moved\n' >>"${ROOT}/composer.lock" ;;
             npm)         printf 'moved\n' >>"${ROOT}/package-lock.json" ;;
             docker)      printf 'RUN true\n' >>"${ROOT}/docker/app/Dockerfile" ;;
+            webimage)    printf 'RUN true\n' >>"${ROOT}/docker/web/Dockerfile" ;;
             nginx)       printf '# moved\n' >>"${ROOT}/deploy/nginx/flights-ghiecode.conf" ;;
             frontend)    printf '// moved\n' >>"${ROOT}/resources/js/app.js" ;;
             vite)        printf '// moved\n' >>"${ROOT}/vite.config.js" ;;
@@ -819,10 +821,11 @@ equals 'composer runs before migrate when the lockfile moved' \
     "$(logged compose.argv | grep -E 'composer install|artisan migrate' | tr '\n' '|')" \
     'exec -T app composer install --no-dev --optimize-autoloader --no-interaction|exec -T app php artisan migrate --force|'
 
-for moved in docker compose; do
+for moved in docker compose webimage; do
     fixture "moved-${moved}" "${moved}"
     run_deploy "${PR_NUMBER}"
     contains "${moved} moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
+    contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build app horizon scheduler web'
     contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
     contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
 done
@@ -834,9 +837,9 @@ contains 'and the three containers on that image are recreated, never restarted 
     "$(logged compose.argv)" 'up -d app horizon scheduler'
 contains 'and web is recreated after them, because nginx resolves app once at start' \
     "$(logged compose.argv)" 'up -d --force-recreate web'
-equals 'the image is built before anything is recreated' \
+equals 'the images are built before anything is recreated' \
     "$(logged compose.argv | grep -E '^(build|up -d)' | tr '\n' '|')" \
-    'build app horizon scheduler|up -d app horizon scheduler|up -d --force-recreate web|'
+    'build app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
 
 for moved in frontend npm vite publicasset pkgjson npmrc; do
     fixture "moved-${moved}" "${moved}"

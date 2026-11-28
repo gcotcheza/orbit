@@ -371,9 +371,9 @@ fi
 echo "step 4 migrate"
 $COMPOSE exec -T app php artisan migrate --force
 step=4.5
-if moved docker/app docker-compose.yml; then
-    echo "@@STEP 4.5 RAN: docker/app or docker-compose.yml moved"
-    $COMPOSE build app horizon scheduler
+if moved docker/app docker/web docker-compose.yml; then
+    echo "@@STEP 4.5 RAN: docker/app, docker/web or docker-compose.yml moved"
+    $COMPOSE build app horizon scheduler web
     $COMPOSE up -d app horizon scheduler
     $COMPOSE up -d --force-recreate web
 fi

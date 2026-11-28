@@ -134,6 +134,21 @@ final class CiGateImageIsNotProductionsTest extends TestCase
         );
     }
 
+    /** docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors */
+    #[Test]
+    public function the_floors_step_judges_the_web_image_the_overlay_builds(): void
+    {
+        $code = $this->commandsIn(self::GATE);
+
+        $this->assertStringContainsString('docker compose build web', $code);
+        $this->assertStringContainsString(
+            'bash -- "$here/scripts/stock-image-floors.sh" '.$this->serviceImage(self::OVERLAY, 'web'),
+            $code,
+            self::GATE.' does not run the floors check over the tag '.self::OVERLAY.' gives web, '
+            .'so it judges some other image than the one it just built.'
+        );
+    }
+
     /** @return list<string> */
     private function images(string $relative): array
     {
