@@ -170,7 +170,9 @@ export async function sampleCanvas(page, canvas) {
  */
 export async function waitForGlobe(page) {
     const canvas = page.locator('.stage__globe canvas')
-    await expect(canvas).toBeVisible()
+    // The canvas mounts only after the watchlist call, the globe.gl chunk and a software WebGL
+    // context; 45s leaves the draw poll room inside the test's 90s on a loaded box.
+    await expect(canvas).toBeVisible({ timeout: 45_000 })
 
     await expect
         .poll(async () => (await sampleCanvas(page, canvas)).variedFraction, {
