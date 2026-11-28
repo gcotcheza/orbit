@@ -15,7 +15,7 @@ check="$(cd -- "$(dirname -- "$0")" && pwd -P)/lib/gate/apk-floors.sh"
 failed=0
 for image in "$@"; do
     rc=0
-    listing=$(docker run --rm --network none --entrypoint apk "$image" list -I) || rc=$?
+    listing=$(docker run --rm --pull never --network none --entrypoint apk "$image" list -I) || rc=$?
     if [ "$rc" -ne 0 ]; then
         printf 'STOCK FLOORS FAILED: %s: apk list -I exited %s, so nothing was judged\n' "$image" "$rc"
         failed=1

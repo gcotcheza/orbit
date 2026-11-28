@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh from a copy of <tree>'s scripts/ in a throwaway root, git and docker faked:
-# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9 and npm advisory steps and the overlay's mounts and networks, and each refusal's red row.
+# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9 and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, and each refusal's red row.
 # On the host as root, as the gate's other host suites. docs/DECISIONS.md, deploy-lib-is-not-vendored
 #
 #   bash scripts/check-test.sh <tree>
@@ -32,7 +32,8 @@ refused_red() { # <label> <reason>
 }
 
 # A docker that logs its argv; the FAKE_* variables answer the stack guard, fail one call, set the
-# vendor check's output, or make each `-v <src>:/var/www/html/<dir>` target of the first `compose run` and fail it.
+# vendor check's output, or make each `-v <src>:/var/www/html/<dir>` target of the first `compose run` and fail it;
+# FAKE_APK is the `apk list -I` an image prints, and an apk run without --pull never is refused.
 FAKE_DOCKER="${WORK}/docker"
 cat >"${FAKE_DOCKER}" <<'SH'
 #!/bin/bash
@@ -52,8 +53,10 @@ if [ -n "${FAKE_MOUNTS:-}" ] && [ "$1 $2" = 'compose run' ]; then
     exit 1
 fi
 case "$*" in *' sh -s vendor') cat >>"${FAKE_STDIN}"; printf '%s\n' "${FAKE_VENDOR_OUT-world-writable paths under vendor/: 0 of 2}" ;; esac
+case "$*" in 'run '*' --pull never '*) ;; 'run '*' --entrypoint apk '*) printf 'FAKE DOCKER: a run without --pull never may fetch the image\n' >&2; exit 97 ;; esac
 # shellcheck disable=SC2254
 case "$*" in ${FAKE_FAIL_ON:-@@}) exit "${FAKE_FAIL_RC:-1}" ;; esac
+case "$*" in *' --entrypoint apk '*) [ -z "${FAKE_APK:-}" ] || cat "${FAKE_APK}" ;; esac
 exit 0
 SH
 
@@ -501,6 +504,33 @@ for suite in deploy verify; do
     run_check dev
     refused_red "12 a ${suite} suite that exits 0 without its banner" "${suite}-test.sh exited 0 without its banner"
 done
+t9_root failing-deploy-test 0 stdout "${OK_REPORT}"
+printf '#!/bin/sh\necho "deploy-test: all checks passed"\nexit 1\n' >"${R}/scripts/deploy-test.sh"
+run_check dev
+refused_red '12 a deploy suite that prints its banner and exits 1' 'deploy-test.sh failed (rc 1)'
+
+# --- 13. the stock-image floors wrapper, run for real against the fake docker (card 1414) ----
+floors_run() { # [VAR=value...]: the wrapper over orbit/web:ci
+    OUT="$(cd "${R}" && env PATH="${B}:${HOST_PATH}" FAKE_LOG="${C}/docker.log" "$@" \
+        bash -- "${R}/scripts/stock-image-floors.sh" orbit/web:ci 2>&1)"
+    RC=$?
+}
+new_root floors
+printf '%s x86_64 {%s} (MIT) [installed]\n' libxml2-2.13.9-r2 libxml2 brotli-libs-1.2.1-r0 brotli curl-8.23.0-r0 curl >"${C}/below"
+printf '%s x86_64 {%s} (MIT) [installed]\n' libxml2-2.13.9-r5 libxml2 brotli-libs-1.2.1-r0 brotli curl-8.23.0-r0 curl >"${C}/fixed"
+floors_run FAKE_FAIL_ON='run *--entrypoint apk*'
+equals '13 a docker run that fails fails the wrapper' "${RC}" 1
+contains '13 and says nothing was judged' "${OUT}" 'STOCK FLOORS FAILED: orbit/web:ci: apk list -I exited 1, so nothing was judged'
+floors_run FAKE_APK="${C}/below"
+equals '13 an image under a floor fails the wrapper' "${RC}" 1
+contains '13 and names the package and the version it ships' "${OUT}" 'orbit/web:ci: BELOW: libxml2 2.13.9-r2 is under its floor 2.13.9-r5'
+contains '13 and the image' "${OUT}" 'STOCK FLOORS FAILED: orbit/web:ci'
+: >"${C}/docker.log"
+floors_run FAKE_APK="${C}/fixed"
+equals '13 an image at every floor passes the wrapper' "${RC}" 0
+contains '13 and says so' "${OUT}" 'stock image floors: 1 image(s), every floored package at or above its floor'
+equals '13 judging the local tag only, never one pulled in its place' "$(cat "${C}/docker.log")" \
+    'run --rm --pull never --network none --entrypoint apk orbit/web:ci list -I'
 
 if [ "${fails}" -ne 0 ]; then
     printf '\ncheck-test: %s check(s) failed\n' "${fails}" >&2

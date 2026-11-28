@@ -21,6 +21,31 @@ final class AppImagePackagesAreCurrentTest extends TestCase
         'libcurl'     => '8.23.0-r0',
     ];
 
+    private const WEB_FLOORS_SCRIPT = __DIR__.'/../../../scripts/stock-image-floors.sh';
+
+    #[Test]
+    public function the_web_image_check_holds_the_same_floors(): void
+    {
+        $script = (string) file_get_contents(self::WEB_FLOORS_SCRIPT);
+
+        if (preg_match('/^FLOORS=\((.*)\)$/m', $script, $line) !== 1) {
+            $this->fail('scripts/stock-image-floors.sh carries no FLOORS=(…) line.');
+        }
+
+        $floors = [];
+        foreach (preg_split('/\s+/', trim($line[1])) ?: [] as $pair) {
+            [$package, $floor] = explode('=', $pair, 2) + [1 => ''];
+            $floors[$package] = $floor;
+        }
+
+        $this->assertSame(
+            self::FLOORS,
+            $floors,
+            'scripts/stock-image-floors.sh holds the web image to other floors than this test holds the app image to; '
+            .'a fix raised in one and not the other leaves that image on the vulnerable release.'
+        );
+    }
+
     /** @return iterable<string, array{string, string}> */
     public static function floors(): iterable
     {
