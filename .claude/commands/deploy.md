@@ -176,7 +176,8 @@ The count must print `0`. Then write the rollback into root's record:
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — asset build,
+It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 image build and recreate (app, horizon,
+scheduler, web) when `docker/app`, `docker/web` or `docker-compose.yml` moved, asset build,
 `build:retain`, `view:clear`, the drain, the four restarts, then the two `verify.sh` blocks above.
 
 **For the record — the revert PR, from a root-owned private clone, never this tree nor a worktree of it:**
