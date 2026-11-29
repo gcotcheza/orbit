@@ -110,9 +110,10 @@ docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build
 ./scripts/check.sh dev
 ```
 
-**Both files, every time, and `--build`.** `docker-compose.ci.yml` overrides one
-thing — `orbit/app:ci` in place of the `orbit/app:latest` that
-`docker-compose.yml`'s three PHP services boot — and compose builds a missing
+**Both files, every time, and `--build`.** `docker-compose.ci.yml` overrides the
+built tags and nothing else — `orbit/app:ci` in place of the `orbit/app:latest`
+that `docker-compose.yml`'s three PHP services boot, and `orbit/web:ci` in place
+of web's `orbit/web:latest` — and compose builds a missing
 image under the name the file gives it, so a stack brought up without the
 overlay is what rebuilds production's tag (`docs/DECISIONS.md`:
 `the-ci-gate-builds-its-own-image-tag`). It never rebuilds a *stale* one, which

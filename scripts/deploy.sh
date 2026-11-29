@@ -264,7 +264,7 @@ head_is_present() {
 # The library's gated() refuses and exits, so the recipe goes out ahead of it. The
 # probe is a subshell with the summary fd closed: only the real call may print.
 gate_or_recipe() {
-    local wt="/srv/worker-scratch/orbit-gate-pr$PR"
+    local wt="/srv/worker-scratch/orbit-gate-pr$PR/repo"
     if ! ( exec 3>/dev/null; gated ) >/dev/null 2>&1; then
         say "NOT GATED ${GATE_SHA:0:7}: gate that $GATE_WHAT in a worktree cut from the root-owned clone, never in this checkout — it is bind-mounted into the running containers."
         say "  git -C /srv/sessions/orbit/repo worktree add $wt $GATE_SHA"
@@ -371,9 +371,9 @@ fi
 echo "step 4 migrate"
 $COMPOSE exec -T app php artisan migrate --force
 step=4.5
-if moved docker/app docker-compose.yml; then
-    echo "@@STEP 4.5 RAN: docker/app or docker-compose.yml moved"
-    $COMPOSE build app horizon scheduler
+if moved docker/app docker/web docker-compose.yml; then
+    echo "@@STEP 4.5 RAN: docker/app, docker/web or docker-compose.yml moved"
+    $COMPOSE build app horizon scheduler web
     $COMPOSE up -d app horizon scheduler
     $COMPOSE up -d --force-recreate web
 fi

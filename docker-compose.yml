@@ -169,7 +169,10 @@ services:
   # php-fpm speaks FastCGI, not HTTP, and the house pattern is `proxy_pass` from
   # host nginx to a loopback HTTP port. This thin sidecar bridges the two.
   web:
-    image: nginx:1.31.9-alpine
+    # Stock nginx plus fixed libraries: docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors
+    build:
+      context: ./docker/web
+    image: orbit/web:latest
     restart: unless-stopped
     user: '115:119'
     security_opt: ['no-new-privileges:true']

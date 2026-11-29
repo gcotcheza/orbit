@@ -8,7 +8,8 @@
 # against scripts/deploy-test.sh, which fakes verify.sh out entirely.
 #
 # It never reads /var/www/orbit, never runs docker and never runs gh. It runs as
-# root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory.
+# root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
+# beside this tree, in its lane, never loose in the shared scratch root.
 #
 # `--worker <n>` runs mutation n alone, exiting 0 only if it was caught; `--slot <n> <dir>` runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
@@ -33,7 +34,9 @@ fi
 deploy_lib_ready || exit 1
 # shellcheck source=scripts/lib/gate/run-capped.sh
 . "${SCRIPT_DIR}/lib/gate/run-capped.sh"
-WORK="$(mktemp -d /srv/worker-scratch/orbit-deploy-mutants.XXXXXXXX)" || exit 1
+# shellcheck source=scripts/lib/gate/lane-work-dir.sh
+. "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
+WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
 trap 'rm -rf "${WORK:?}"' EXIT
 HARNESS_TIMEOUT=600
 missed=0
@@ -267,11 +270,18 @@ mutant 'the composer guard never matches' deploy.sh \
     's/^if moved composer.lock; then/if moved composer.lock.absent; then/' \
     'composer.lock moving runs composer'
 mutant 'the image guard never matches' deploy.sh \
-    's#^if moved docker/app docker-compose.yml; then#if moved docker/app.absent; then#' \
-    'docker moving recreates rather than restarts' 'compose moving recreates rather than restarts'
+    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app.absent; then#' \
+    'docker moving recreates rather than restarts' 'compose moving recreates rather than restarts' \
+    'webimage moving recreates rather than restarts'
 mutant 'a compose-only change is restarted, not recreated' deploy.sh \
-    's#^if moved docker/app docker-compose.yml; then#if moved docker/app; then#' \
+    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app docker/web; then#' \
     'compose moving recreates rather than restarts'
+mutant 'a web image change is restarted on the old image' deploy.sh \
+    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app docker-compose.yml; then#' \
+    'webimage moving recreates rather than restarts'
+mutant 'the web image is not rebuilt' deploy.sh \
+    's#^    \$COMPOSE build app horizon scheduler web$#    $COMPOSE build app horizon scheduler#' \
+    'and every built image is rebuilt'
 mutant 'the front-end guard never matches' deploy.sh \
     's/^if moved \$FRONT_END; then/if moved composer.lock.absent; then/' \
     'frontend moving builds the assets' 'npm moving builds the assets' \

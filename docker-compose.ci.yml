@@ -1,5 +1,5 @@
-# The code gate reads this over docker-compose.yml, whose three PHP services
-# name the tag production boots. docs/DECISIONS.md, the-ci-gate-builds-its-own-image-tag
+# The code gate reads this over docker-compose.yml, whose built services
+# name the tags production boots. docs/DECISIONS.md, the-ci-gate-builds-its-own-image-tag
 
 services:
   app:
@@ -10,3 +10,6 @@ services:
 
   scheduler:
     image: orbit/app:ci
+
+  web:
+    image: orbit/web:ci
