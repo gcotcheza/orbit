@@ -332,8 +332,8 @@ FRONT_END="resources/ package.json package-lock.json .npmrc vite.config.js publi
 # What STEP 4.5 rebuilds the images for; pull_bases asks the same question before STEP 1.
 IMAGE_INPUTS='docker/app docker/web docker-compose.yml'
 
-# A rebuild's bases are pulled and logged before STEP 1, so the build after it never needs
-# the registry; --gated-by-hand never pulls. docs/DECISIONS.md, fresh-base-deploy
+# A rebuild's referenced images (FROM, COPY --from, RUN --mount from=) are pulled and logged
+# before STEP 1; --gated-by-hand never pulls. docs/DECISIONS.md, fresh-base-deploy
 pull_bases() {
     local bc f img out digest bases=''
     if [ "$BY_HAND" -eq 1 ]; then say 'BASES not pulled: --gated-by-hand is the rescue route and never needs the registry'; return 0; fi
@@ -343,13 +343,19 @@ pull_bases() {
     if [ -z "$DEPLOY_GIT_OUT" ]; then say 'BASES not pulled: STEP 4.5 builds no image in this deploy'; return 0; fi
     bc="${FLEET_COMPOSE_LIB%/*}/../../../buildcheck"
     for f in "$bc"/docker/*/Dockerfile; do
-        [ -f "$f" ] || refuse "fleet-deploy's export $bc holds no docker/*/Dockerfile, so no base could be named and nothing moved."
-        bases+=$(awk 'toupper($1) == "FROM" { i = 2; while ($i ~ /^--/) i++; if (!(tolower($i) in stage) && $i != "scratch") print $i; if (toupper($(i + 1)) == "AS") stage[tolower($(i + 2))] = 1 }' "$f")$'\n'
+        [ -f "$f" ] || refuse "fleet-deploy's export $bc holds no docker/*/Dockerfile, so no base could be named and nothing moved: $f is not a regular file."
+        out=$(awk '{ k = toupper($1) }
+            k == "FROM" { i = 2; while ($i ~ /^--/) i++; if (!(tolower($i) in stage) && $i != "scratch") print $i; if (toupper($(i + 1)) == "AS") stage[tolower($(i + 2))] = 1 }
+            k == "COPY" { for (i = 2; $i ~ /^--/; i++) if (sub(/^--from=/, "", $i)) ref($i) }
+            k == "RUN" { for (i = 2; $i ~ /^--/; i++) if (sub(/^--mount=/, "", $i)) { n = split($i, o, ","); for (j = 1; j <= n; j++) if (sub(/^from=/, "", o[j])) ref(o[j]) } }
+            function ref(r) { if (!(tolower(r) in stage) && r !~ /^[0-9]+$/) print r }' "$f") && [ -n "$out" ] \
+            || refuse "the Dockerfile $f names no base, so nothing moved."
+        bases+=$out$'\n'
     done
     while IFS= read -r img; do
         [ -n "$img" ] || continue
         case $img in *'$'*) refuse "the base $img names a build argument, so what it pulls is not known and nothing moved." ;; esac
-        out=$(timeout 300 "$DOCKER" pull "$img" 2>&1) || { detail "$out"; refuse "pulling the base $img failed, so nothing moved: the registry must answer before a rebuild deploys."; }
+        out=$(/usr/bin/timeout -k 5 "${DEPLOY_PULL_TIMEOUT:-300}" "$DOCKER" pull "$img" 2>&1) || { detail "$out"; refuse "pulling the base $img failed, so nothing moved: the registry must answer before a rebuild deploys."; }
         detail "$out"
         digest=$("$DOCKER" image inspect --format '{{join .RepoDigests " "}}' "$img" 2>/dev/null) && [ -n "$digest" ] \
             || refuse "the base $img was pulled but docker names no digest for it, so nothing moved."

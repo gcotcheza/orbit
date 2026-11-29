@@ -309,6 +309,24 @@ mutant 'a --platform flag is pulled as a base' deploy.sh \
 mutant 'an export with no Dockerfile pulls nothing and moves on' deploy.sh \
     '/holds no docker\/\*\/Dockerfile, so no base could be named/d' \
     'an export with no Dockerfile is refused'
+mutant 'a COPY --from image is not pulled' deploy.sh \
+    '/^            k == "COPY" { /d' \
+    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+mutant 'a RUN --mount from= image is not pulled' deploy.sh \
+    '/^            k == "RUN" { /d' \
+    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+mutant 'a COPY --from stage name is pulled' deploy.sh \
+    's/function ref(r) { if (!(tolower(r) in stage) \&\& /function ref(r) { if (/' \
+    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+mutant 'a COPY --from stage index is pulled' deploy.sh \
+    's/ \&\& r !~ \/^\[0-9\]+\$\/) print r }/) print r }/' \
+    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+mutant 'a Dockerfile naming no base passes' deploy.sh \
+    's/|| refuse "the Dockerfile \$f names no base/|| : "the Dockerfile $f names no base/' \
+    'a Dockerfile naming no base is refused' 'a Dockerfile naming no base: STEP 1 never ran'
+mutant 'a hung base pull is never cut off' deploy.sh \
+    's#out=$(/usr/bin/timeout -k 5 "\${DEPLOY_PULL_TIMEOUT:-300}" "\$DOCKER" pull#out=$("$DOCKER" pull#' \
+    'a hung base pull is refused' 'a hung base pull: STEP 1 never ran'
 mutant 'an unreadable image diff is not a refusal' deploy.sh \
     's/|| refuse "cannot read whether/|| : "cannot read whether/' \
     'an unreadable image diff is refused'

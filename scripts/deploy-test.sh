@@ -155,7 +155,8 @@ SH
 printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/docker.argv"
 case "$1" in
     inspect) printf 'exit 1: horizon:status said inactive\n' ;;
-    pull) [ -z "${FAKE_PULL_FAIL:-}" ] || { printf 'Error response from daemon: registry down\n' >&2; exit 1; }; exit 0 ;;
+    pull) [ -z "${FAKE_PULL_FAIL:-}" ] || { printf 'Error response from daemon: registry down\n' >&2; exit 1; }
+        [ -z "${FAKE_PULL_HANG:-}" ] || exec sleep 3; exit 0 ;;
     image) case "$5" in nodigest*) ;; *) printf '%s@sha256:digest-of-%s\n' "${5%%[:@]*}" "$5" ;; esac; exit 0 ;;
     compose) shift ;;
     *) exit 0 ;;
@@ -466,6 +467,8 @@ run_deploy() {
         FAKE_CLASSIFY_RC="${CLASSIFY_RC:-1}" \
         FAKE_COMPOSE_FAIL="${COMPOSE_FAIL:-}" \
         FAKE_PULL_FAIL="${PULL_FAIL:-}" \
+        FAKE_PULL_HANG="${PULL_HANG:-}" \
+        DEPLOY_PULL_TIMEOUT="${PULL_TIMEOUT:-300}" \
         FAKE_CURL_CODE="${CURL_CODE:-200}" \
         FAKE_EDGE_CODE="${EDGE_CODE:-200}" \
         FAKE_ROOT_OWNED="${ROOT_OWNED:-0}" \
@@ -512,6 +515,8 @@ run_deploy() {
     CLASSIFY_RC=''
     COMPOSE_FAIL=''
     PULL_FAIL=''
+    PULL_HANG=''
+    PULL_TIMEOUT=''
     CURL_CODE=''
     EDGE_CODE=''
     ROOT_OWNED=''
@@ -915,6 +920,27 @@ fixture base-stages docker
 printf 'FROM --platform=linux/amd64 php:1 AS build\nFROM build\nFROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
 run_deploy "${PR_NUMBER}"
 equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
+
+fixture base-refs docker
+printf '%s\n' 'FROM php:1 AS build' 'FROM php:1' 'COPY --from=composer:2 /a /b' 'COPY --from=build /c /d' 'COPY --from=0 /e /f' \
+    'RUN --mount=type=cache,target=/x --mount=type=bind,from=node:22,source=/s,target=/t true' \
+    'RUN --mount=type=bind,from=build,target=/u --mount=from=1,target=/v true' >"${CASE}/buildcheck/docker/app/Dockerfile"
+run_deploy "${PR_NUMBER}"
+equals 'COPY --from and RUN --mount from= images are pulled, stages and indices are not' "$(pulls)" \
+    $'pull composer:2\npull nginx\npull node:22\npull php:1'
+
+fixture base-none docker
+printf 'FROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
+run_deploy "${PR_NUMBER}"
+contains 'a Dockerfile naming no base is refused' "${OUT}" 'buildcheck/docker/app/Dockerfile names no base, so nothing moved'
+equals 'a Dockerfile naming no base: STEP 1 never ran' "$(logged heavy.argv)" ''
+
+fixture base-pull-hangs docker
+PULL_TIMEOUT=1
+PULL_HANG=1
+run_deploy "${PR_NUMBER}"
+contains 'a hung base pull is refused' "${OUT}" 'REFUSED: pulling the base'
+equals 'a hung base pull: STEP 1 never ran' "$(logged heavy.argv)" ''
 
 fixture base-no-export docker
 rm -rf "${CASE}/buildcheck/docker"

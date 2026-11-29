@@ -46,7 +46,6 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
 | `GATED … ci and e2e both green` | `NOT GATED` prints the recipe above and stops |
 | `PRE-FLIGHT load … available …` | never refuses |
-| `BASE <image> <digest>` / `BASES not pulled: …` | a rebuild's bases, pulled before STEP 1; a failed pull is a `REFUSED` |
 | `STEP 0 baseline recorded` | bundle hash, start times |
 | `STEP 1 rollback target <sha>` | the sha to go back to |
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
@@ -55,7 +54,7 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `HOST VHOST NEEDED, NOT RUN …` | by hand: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx`, in this order; reload only when both say `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy that PR by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
-| `REFUSED: git did not answer in Ns: <git command>` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
+| `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
 | `head unknown (…)` | landed; read the head as `orbit`; `DONE` carries `RED head unknown` |
 | `HOST VHOST UNKNOWN: …` | `DONE` carries `vhost-unknown`; run the `git diff` it prints, then the `HOST VHOST NEEDED` steps if it lists a file |
@@ -177,7 +176,7 @@ The count must print `0`. Then write the rollback into root's record:
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 image build, `build --pull=false` as the deploy ran it (a rollback never pulls), and recreate (app, horizon,
+It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 `build --pull=false` and recreate (app, horizon,
 scheduler, web) when `docker/app`, `docker/web` or `docker-compose.yml` moved, asset build,
 `build:retain`, `view:clear`, the drain, the four restarts, then the two `verify.sh` blocks above.
 
