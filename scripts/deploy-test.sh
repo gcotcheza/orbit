@@ -10,6 +10,7 @@
 #                                   a lib/deploy/ beside that deploy.sh is the lib under test
 #                                   DEPLOY_TEST_TEMPLATES=<dir> keeps the fixture repos
 #                                   there, built once for every run that shares it
+#                                   DEPLOY_MD=<file> reads that runbook instead
 #
 # Each case runs a root 700 copy of deploy.sh and lib/ under DEPLOY_TEST_ROOT (default: the
 # tree's lane), because the library refuses a copy below any dir root does not own alone.
@@ -154,6 +155,8 @@ SH
 printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/docker.argv"
 case "$1" in
     inspect) printf 'exit 1: horizon:status said inactive\n' ;;
+    pull) [ -z "${FAKE_PULL_FAIL:-}" ] || { printf 'Error response from daemon: registry down\n' >&2; exit 1; }; exit 0 ;;
+    image) case "$5" in nodigest*) ;; *) printf '%s@sha256:digest-of-%s\n' "${5%%[:@]*}" "$5" ;; esac; exit 0 ;;
     compose) shift ;;
     *) exit 0 ;;
 esac
@@ -462,6 +465,7 @@ run_deploy() {
         FAKE_GH_JSON="${CASE}/gh.json" \
         FAKE_CLASSIFY_RC="${CLASSIFY_RC:-1}" \
         FAKE_COMPOSE_FAIL="${COMPOSE_FAIL:-}" \
+        FAKE_PULL_FAIL="${PULL_FAIL:-}" \
         FAKE_CURL_CODE="${CURL_CODE:-200}" \
         FAKE_EDGE_CODE="${EDGE_CODE:-200}" \
         FAKE_ROOT_OWNED="${ROOT_OWNED:-0}" \
@@ -507,6 +511,7 @@ run_deploy() {
     unset FLEET_REPO DEPLOY_COPY
     CLASSIFY_RC=''
     COMPOSE_FAIL=''
+    PULL_FAIL=''
     CURL_CODE=''
     EDGE_CODE=''
     ROOT_OWNED=''
@@ -831,7 +836,7 @@ for moved in docker compose webimage; do
     fixture "moved-${moved}" "${moved}"
     run_deploy "${PR_NUMBER}"
     contains "${moved} moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
-    contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build app horizon scheduler web'
+    contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
     contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
     contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
 done
@@ -845,7 +850,7 @@ contains 'and web is recreated after them, because nginx resolves app once at st
     "$(logged compose.argv)" 'up -d --force-recreate web'
 equals 'the images are built before anything is recreated' \
     "$(logged compose.argv | grep -E '^(build|up -d)' | tr '\n' '|')" \
-    'build app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
+    'build --pull=false app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
 
 for moved in frontend npm vite publicasset pkgjson npmrc; do
     fixture "moved-${moved}" "${moved}"
@@ -870,11 +875,64 @@ fixture moved-nothing
 run_deploy "${PR_NUMBER}"
 contains 'nothing moved, so no conditional step ran' "${OUT}" 'conditional steps ran: none'
 absent 'no composer install' "$(logged compose.argv)" 'composer install'
-absent 'no image build' "$(logged compose.argv)" 'build app horizon scheduler'
+absent 'no image build' "$(logged compose.argv)" 'build --pull=false app'
 absent 'and nothing is said about the host vhost' "${OUT}" 'HOST VHOST NEEDED'
 absent 'which DONE does not carry either' "${OUT}" 'vhost-needed'
 contains 'the restart still happens, because the code moved' "$(logged compose.argv)" \
     'restart app horizon scheduler web'
+equals 'a deploy that builds no image pulls no base' "$(logged docker.argv | grep '^pull ')" ''
+contains 'and says why' "${OUT}" 'BASES not pulled: STEP 4.5 builds no image in this deploy'
+
+# --- the bases a rebuild uses are pulled before STEP 1, logged, and never needed after it ---
+pulls() { logged docker.argv | grep '^pull '; }
+fixture base-pull docker
+run_deploy "${PR_NUMBER}"
+equals 'a rebuild pulls every base its Dockerfiles name' "$(pulls)" $'pull nginx\npull php'
+equals 'and pulls them before STEP 1 moves the tree' \
+    "$(printf '%s\n' "${OUT}" | grep -E '^(BASE|STEP 1 rollback) ' | cut -d' ' -f1-2 | tr '\n' '|')" 'BASE nginx|BASE php|STEP 1|'
+contains 'each base digest is logged on its BASE line' "${OUT}" 'BASE php php@sha256:digest-of-php'
+
+fixture base-pull-fails docker
+PULL_FAIL=1
+run_deploy "${PR_NUMBER}"
+contains 'a failed base pull is refused' "${OUT}" 'REFUSED: pulling the base nginx failed, so nothing moved'
+equals 'a failed base pull exits as a refusal' "${RUN_RC}" 1
+equals 'a failed base pull: the checkout did not move' "$(git_at rev-parse HEAD)" "${LIVE_SHA}"
+equals 'a failed base pull: STEP 1 never ran' "$(logged heavy.argv)" ''
+
+fixture base-arg docker
+printf 'ARG BASE\nFROM $BASE\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
+run_deploy "${PR_NUMBER}"
+contains 'a base named by a build argument is refused' "${OUT}" 'REFUSED: the base $BASE names a build argument'
+equals 'a base named by a build argument: STEP 1 never ran' "$(logged heavy.argv)" ''
+
+fixture base-no-digest docker
+printf 'FROM nodigest:1\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
+run_deploy "${PR_NUMBER}"
+contains 'a pulled base with no digest is refused' "${OUT}" 'REFUSED: the base nodigest:1 was pulled but docker names no digest'
+
+fixture base-stages docker
+printf 'FROM --platform=linux/amd64 php:1 AS build\nFROM build\nFROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
+run_deploy "${PR_NUMBER}"
+equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
+
+fixture base-no-export docker
+rm -rf "${CASE}/buildcheck/docker"
+run_deploy "${PR_NUMBER}"
+contains 'an export with no Dockerfile is refused' "${OUT}" 'holds no docker/*/Dockerfile, so no base could be named'
+
+fixture base-diff-fails docker
+CASE_GIT="git-stalls -C ${ROOT}" FAIL_ON='diff --name-only' run_deploy "${PR_NUMBER}"
+contains 'an unreadable image diff is refused' "${OUT}" 'so no base was pulled and nothing moved'
+equals 'an unreadable image diff pulls nothing' "$(pulls)" ''
+
+fixture base-by-hand docker
+: >"${LEDGER}"
+run_deploy "${PR_NUMBER}" --gated-by-hand
+equals 'a --gated-by-hand rescue pulls no base' "$(pulls)" ''
+contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
+RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
+contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
 
 fixture moved-nginx nginx
 run_deploy "${PR_NUMBER}"
@@ -1228,11 +1286,15 @@ stalled stall-job-landed 'rev-parse HEAD' 2
 job_stalled "the job's landed-head read that never answers" 'STEP 1 FAILED: git did not answer in 1s, so the landed commit is unknown'
 absent 'and no migration runs after it' "$(logged compose.argv)" 'migrate --force'
 
-stalled stall-job-diff 'diff --name-only'
+stalled stall-base-diff 'diff --name-only'
+contains 'a base read that never answers is refused' "${OUT}" 'REFUSED: git did not answer in 1s'
+untouched 'a base read that never answers'
+
+stalled stall-job-diff 'diff --name-only' 1
 job_stalled "the job's what-moved read that never answers" 'STEP 3 FAILED: git did not answer in 1s reading what moved'
 absent 'and no migration runs after it' "$(logged compose.argv)" 'migrate --force'
 
-stalled stall-vhost 'diff --name-only' 3
+stalled stall-vhost 'diff --name-only' 4
 contains 'a vhost read that never answers is announced' "${OUT}" 'HOST VHOST UNKNOWN: git did not answer in 1s'
 contains 'and DONE carries it' "${OUT}" 'vhost-unknown'
 

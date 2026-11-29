@@ -270,18 +270,54 @@ mutant 'the composer guard never matches' deploy.sh \
     's/^if moved composer.lock; then/if moved composer.lock.absent; then/' \
     'composer.lock moving runs composer'
 mutant 'the image guard never matches' deploy.sh \
-    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app.absent; then#' \
+    's#^if moved \$IMAGE_INPUTS; then#if moved docker/app.absent; then#' \
     'docker moving recreates rather than restarts' 'compose moving recreates rather than restarts' \
     'webimage moving recreates rather than restarts'
 mutant 'a compose-only change is restarted, not recreated' deploy.sh \
-    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app docker/web; then#' \
+    's#^IMAGE_INPUTS=.docker/app docker/web docker-compose.yml.$#IMAGE_INPUTS="docker/app docker/web"#' \
     'compose moving recreates rather than restarts'
 mutant 'a web image change is restarted on the old image' deploy.sh \
-    's#^if moved docker/app docker/web docker-compose.yml; then#if moved docker/app docker-compose.yml; then#' \
+    's#^IMAGE_INPUTS=.docker/app docker/web docker-compose.yml.$#IMAGE_INPUTS="docker/app docker-compose.yml"#' \
     'webimage moving recreates rather than restarts'
 mutant 'the web image is not rebuilt' deploy.sh \
-    's#^    \$COMPOSE build app horizon scheduler web$#    $COMPOSE build app horizon scheduler#' \
+    's#^    \$COMPOSE build --pull=false app horizon scheduler web$#    $COMPOSE build --pull=false app horizon scheduler#' \
     'and every built image is rebuilt'
+mutant 'the build after STEP 1 pulls its base again' deploy.sh \
+    's#^    \$COMPOSE build --pull=false app#    $COMPOSE build app#' \
+    'and every built image is rebuilt' 'and rebuilds on the bases the box has'
+mutant 'the bases are never pulled before STEP 1' deploy.sh \
+    '/^    pull_bases$/d' \
+    'a rebuild pulls every base its Dockerfiles name' 'and pulls them before STEP 1 moves the tree'
+mutant 'a failed base pull is not a refusal' deploy.sh \
+    's/|| { detail "\$out"; refuse "pulling the base/|| { detail "$out"; : "pulling the base/' \
+    'a failed base pull is refused' 'a failed base pull: STEP 1 never ran'
+mutant 'the base digest is never logged' deploy.sh \
+    '/^        say "BASE \$img \$digest"$/d' \
+    'each base digest is logged on its BASE line'
+mutant 'a base named by a build argument is pulled' deploy.sh \
+    '/names a build argument, so what it pulls is not known/d' \
+    'a base named by a build argument is refused'
+mutant 'a pulled base with no digest passes' deploy.sh \
+    's/ 2>\/dev\/null) && \[ -n "\$digest" \] \\$/ 2>\/dev\/null) \\/' \
+    'a pulled base with no digest is refused'
+mutant 'a build stage is pulled as a base' deploy.sh \
+    's/if (!(tolower(\$i) in stage) \&\& \$i != "scratch") print \$i;/print $i;/' \
+    'a build stage, scratch and a --platform flag are not pulled as bases'
+mutant 'a --platform flag is pulled as a base' deploy.sh \
+    's#while (\$i ~ /^--/) i++; ##' \
+    'a build stage, scratch and a --platform flag are not pulled as bases'
+mutant 'an export with no Dockerfile pulls nothing and moves on' deploy.sh \
+    '/holds no docker\/\*\/Dockerfile, so no base could be named/d' \
+    'an export with no Dockerfile is refused'
+mutant 'an unreadable image diff is not a refusal' deploy.sh \
+    's/|| refuse "cannot read whether/|| : "cannot read whether/' \
+    'an unreadable image diff is refused'
+mutant 'a deploy that builds no image still pulls' deploy.sh \
+    '/BASES not pulled: STEP 4.5 builds no image/d' \
+    'a deploy that builds no image pulls no base'
+mutant 'a --gated-by-hand rescue pulls' deploy.sh \
+    '/BASES not pulled: --gated-by-hand is the rescue route/d' \
+    'a --gated-by-hand rescue pulls no base'
 mutant 'the front-end guard never matches' deploy.sh \
     's/^if moved \$FRONT_END; then/if moved composer.lock.absent; then/' \
     'frontend moving builds the assets' 'npm moving builds the assets' \

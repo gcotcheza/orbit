@@ -46,6 +46,7 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
 | `GATED … ci and e2e both green` | `NOT GATED` prints the recipe above and stops |
 | `PRE-FLIGHT load … available …` | never refuses |
+| `BASE <image> <digest>` / `BASES not pulled: …` | a rebuild's bases, pulled before STEP 1; a failed pull is a `REFUSED` |
 | `STEP 0 baseline recorded` | bundle hash, start times |
 | `STEP 1 rollback target <sha>` | the sha to go back to |
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
@@ -176,7 +177,7 @@ The count must print `0`. Then write the rollback into root's record:
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 image build and recreate (app, horizon,
+It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 image build, `build --pull=false` as the deploy ran it (a rollback never pulls), and recreate (app, horizon,
 scheduler, web) when `docker/app`, `docker/web` or `docker-compose.yml` moved, asset build,
 `build:retain`, `view:clear`, the drain, the four restarts, then the two `verify.sh` blocks above.
 
