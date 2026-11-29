@@ -171,8 +171,9 @@ export async function sampleCanvas(page, canvas) {
 export async function waitForGlobe(page) {
     const canvas = page.locator('.stage__globe canvas')
     // The canvas mounts only after the watchlist call, the globe.gl chunk and a software WebGL
-    // context; 45s leaves the draw poll room inside the test's 90s on a loaded box.
-    await expect(canvas).toBeVisible({ timeout: 45_000 })
+    // context; the test gets both waits (45s + 60s) on top of its own budget, so each fails by name.
+    test.info().setTimeout(test.info().timeout + 105_000)
+    await expect(canvas, 'the globe canvas never mounted').toBeVisible({ timeout: 45_000 })
 
     await expect
         .poll(async () => (await sampleCanvas(page, canvas)).variedFraction, {
