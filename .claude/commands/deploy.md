@@ -174,9 +174,8 @@ The count must print `0`. Then write the rollback into root's record:
   install -d -m 700 /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" || exit
   trap 'rm -rf -- /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"' EXIT
   git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >/var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit
-  ROOT=/var/www/orbit
-  . /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit
-  deploy_record_rollback "${SHA:?}" runbook
+  export ROOT=/var/www/orbit SHA
+  bash -c ". /var/lib/fleet/deploy-src/orbit-rollback-${SHORT:?}/summary.sh && deploy_record_rollback \"\${SHA:?}\" runbook"
 )
 ```
 

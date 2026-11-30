@@ -964,7 +964,6 @@ contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build
 RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
 contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
 
-# The rollback record block, run against a stand-in folder with a stub summary.sh.
 RB_FENCE="${WORK}/rollback-fence.sh"
 RB_SRC="${WORK}/rollback-src"
 RB_DIR="${RB_SRC}/orbit-rollback-rollbacktarg"
@@ -978,10 +977,12 @@ else
     absent 'the rollback record takes no random directory' "${RB_TEXT}" 'mktemp'
     contains 'it makes the app and sha named directory root-only' "${RB_TEXT}" \
         'install -d -m 700 /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" || exit'
-    contains 'and sources summary.sh by its literal path' "${RB_TEXT}" \
-        '. /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit'
+    contains 'and sources summary.sh by its literal path in a child shell' "${RB_TEXT}" \
+        'bash -c ". /var/lib/fleet/deploy-src/orbit-rollback-${SHORT:?}/summary.sh && deploy_record_rollback'
     absent 'and never through a positional parameter' "${RB_TEXT}" '$1'
-    printf '%s\n' 'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]%/*}")"; }' \
+    # summary.sh's root-only check judges BASH_SOURCE[last]; sourced from a saved block, that is the block's file.
+    printf '%s\n' '[ "${BASH_SOURCE[-1]}" = "${BASH_SOURCE[0]}" ] || { echo "REFUSED: judged ${BASH_SOURCE[-1]}"; return 1; }' \
+        'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]%/*}")"; }' \
         >"${WORK}/rollback-summary-stub.sh"
     sed -E -i -e "s#git -C / --git-dir=[^ ]+ show [^ ]+#cat -- ${WORK}/rollback-summary-stub.sh#" \
         -e 's#git-as orbit -C /var/www/orbit rev-parse --verify HEAD#printf %s rollbacktarget-sha#' \
