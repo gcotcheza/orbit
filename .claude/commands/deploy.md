@@ -163,7 +163,7 @@ git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm 
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
-The count must print `0`. Then write the rollback into root's record, in two blocks — the first copies `summary.sh` out, the second runs it:
+The count must print `0`. Record the rollback: the first block, then, only if it printed nothing, the second:
 
 ```bash
 (
@@ -187,9 +187,9 @@ The count must print `0`. Then write the rollback into root's record, in two blo
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 `build --pull=false` and recreate (app, horizon,
-scheduler, web) when `docker/app`, `docker/web` or `docker-compose.yml` moved, asset build,
-`build:retain`, `view:clear`, the drain, the four restarts, then the two `verify.sh` blocks above.
+It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**: step 4.5's
+`build --pull=false` and recreate when `docker/app`, `docker/web` or `docker-compose.yml` moved, assets,
+`build:retain`, `view:clear`, the drain, the four restarts, the two `verify.sh` blocks.
 
 **For the record — the revert PR, from a root-owned private clone, never this tree nor a worktree of it:**
 
