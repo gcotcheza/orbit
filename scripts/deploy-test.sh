@@ -966,7 +966,7 @@ contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollbac
 
 RB_FENCE="${WORK}/rollback-fence.sh"
 RB_SRC="${WORK}/rollback-src"
-RB_DIR="${RB_SRC}/orbit-rollback-rollbacktarg"
+RB_FILE="${RB_SRC}/orbit-rollback-summary.sh"
 if ! awk '/^```bash$/ { inb = 1; buf = ""; next }
     /^```$/ && inb { inb = 0; if (index(buf, "deploy_record_rollback")) { n++; out = buf }; next }
     inb { buf = buf $0 "\n" }
@@ -975,33 +975,41 @@ if ! awk '/^```bash$/ { inb = 1; buf = ""; next }
 else
     RB_TEXT=$(cat -- "${RB_FENCE}")
     absent 'the rollback record takes no random directory' "${RB_TEXT}" 'mktemp'
-    contains 'it makes the app and sha named directory root-only' "${RB_TEXT}" \
-        'install -d -m 700 /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" || exit'
-    contains 'and sources summary.sh by its literal path in a child shell' "${RB_TEXT}" \
-        'bash -c ". /var/lib/fleet/deploy-src/orbit-rollback-${SHORT:?}/summary.sh && deploy_record_rollback'
+    equals 'every path it names under deploy-src is a fixed literal' \
+        "$(grep -oE "/var/lib/fleet/deploy-src[^ '\";)|]*" "${RB_FENCE}" | sort -u | tr '\n' ' ')" \
+        '/var/lib/fleet/deploy-src /var/lib/fleet/deploy-src/orbit-rollback-summary.sh '
+    contains 'and sources summary.sh by that path in a child shell' "${RB_TEXT}" \
+        "bash -c '. /var/lib/fleet/deploy-src/orbit-rollback-summary.sh && deploy_record_rollback"
     absent 'and never through a positional parameter' "${RB_TEXT}" '$1'
     # summary.sh's root-only check judges BASH_SOURCE[last]; sourced from a saved block, that is the block's file.
     printf '%s\n' '[ "${BASH_SOURCE[-1]}" = "${BASH_SOURCE[0]}" ] || { echo "REFUSED: judged ${BASH_SOURCE[-1]}"; return 1; }' \
-        'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]%/*}")"; }' \
+        'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]}")"; }' \
         >"${WORK}/rollback-summary-stub.sh"
+    RB_UID=$(id -u)
     sed -E -i -e "s#git -C / --git-dir=[^ ]+ show [^ ]+#cat -- ${WORK}/rollback-summary-stub.sh#" \
         -e 's#git-as orbit -C /var/www/orbit rev-parse --verify HEAD#printf %s rollbacktarget-sha#' \
+        -e "s#(\\) in .?)0([\\ ])#\\1${RB_UID}\\2#" -e "s#(= .)0( 600.)#\\1${RB_UID}\\2#" \
         -e "s#/var/lib/fleet/deploy-src#${RB_SRC}#g" "${RB_FENCE}"
-    if grep -qE '/var/lib/fleet|git-as |git -C ' "${RB_FENCE}"; then
-        fail 'the rollback record stand-in still names the real folder or git, so it was not run'
+    if grep -qE '/var/lib/fleet|git-as |git -C ' "${RB_FENCE}" || ! grep -qF "in ${RB_UID}\\ d" "${RB_FENCE}" || ! grep -qF "= '${RB_UID} 600'" "${RB_FENCE}"; then
+        fail 'the rollback record stand-in still names the real folder, git or root, so it was not run'
     else
         mkdir -m 755 -- "${RB_SRC}"
         RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
-        contains 'the rollback record runs from a 700 directory named by app and short sha' "${RB_OUT}" \
-            'RECORDED rollbacktarget-sha runbook /var/www/orbit 700'
+        contains 'the rollback record runs from a 600 copy at its fixed path' "${RB_OUT}" \
+            'RECORDED rollbacktarget-sha runbook /var/www/orbit 600'
         equals 'and removes it on the way out' "$(ls -A -- "${RB_SRC}")" ''
-        mkdir -m 700 -- "${RB_DIR}"
-        printf 'deploy_record_rollback() { echo PLANTED; }\n' >"${RB_DIR}/summary.sh"
+        printf 'deploy_record_rollback() { echo PLANTED; }\n' >"${RB_FILE}"
         RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
-        contains 'a rollback directory already there is refused' "${RB_OUT}" \
-            'REFUSED: orbit-rollback-rollbacktarg is already there; read it, remove it, start again'
-        absent 'and nothing stale in it is sourced' "${RB_OUT}" 'PLANTED'
-        equals 'and it is left for a person to read' "$(ls -A -- "${RB_DIR}")" 'summary.sh'
+        contains 'a copy already there is refused' "${RB_OUT}" \
+            'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'
+        absent 'and nothing stale is sourced' "${RB_OUT}" 'PLANTED'
+        equals 'and it is left for a person to read' "$(ls -A -- "${RB_SRC}")" 'orbit-rollback-summary.sh'
+        rm -f -- "${RB_FILE}"
+        chmod 775 -- "${RB_SRC}"
+        RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
+        contains 'a deploy-src others can write to is refused' "${RB_OUT}" \
+            "REFUSED: ${RB_SRC} is not writable by root alone"
+        equals 'and nothing is written there' "$(ls -A -- "${RB_SRC}")" ''
     fi
 fi
 
