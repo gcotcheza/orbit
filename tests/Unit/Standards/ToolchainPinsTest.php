@@ -118,6 +118,24 @@ final class ToolchainPinsTest extends TestCase
         );
     }
 
+    #[Test]
+    public function every_pecl_extension_in_the_app_image_names_an_exact_version(): void
+    {
+        preg_match_all('/\bpecl install\b([^;\\\\\n]*)/', $this->read('docker/app/Dockerfile'), $installs);
+        $packages = preg_split('/\s+/', trim(implode(' ', $installs[1])), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $packages = array_values(array_filter($packages, fn (string $word): bool => ! str_starts_with($word, '-')));
+
+        $this->assertNotEmpty($packages, 'docker/app/Dockerfile no longer runs `pecl install`, so nothing here checks its pins.');
+        foreach ($packages as $package) {
+            $this->assertMatchesRegularExpression(
+                '/^[a-z0-9_]+-\d+\.\d+\.\d+$/',
+                $package,
+                "docker/app/Dockerfile runs `pecl install {$package}` without an exact version, so each build takes "
+                .'whatever PECL serves that day. Write it as <name>-X.Y.Z, the version production runs.'
+            );
+        }
+    }
+
     private function matched(string $pattern, string $relative): string
     {
         if (preg_match($pattern, $this->read($relative), $found) !== 1) {

@@ -44,7 +44,7 @@ RUN set -eux; \
     apk add --no-cache --virtual .build-deps $PHPIZE_DEPS linux-headers postgresql-dev icu-dev libzip-dev; \
     apk add --no-cache postgresql-client icu-libs libpq bash libzip; \
     docker-php-ext-install pdo_pgsql bcmath intl pcntl posix zip; \
-    pecl install redis; \
+    pecl install redis-6.3.0; \
     docker-php-ext-enable redis; \
     apk del .build-deps; \
     rm -rf /tmp/pear
