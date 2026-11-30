@@ -163,7 +163,7 @@ git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm 
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
-The count must print `0`. Then write the rollback into root's record:
+The count must print `0`. Then write the rollback into root's record, in two blocks — the first copies `summary.sh` out, the second runs it:
 
 ```bash
 (
@@ -171,11 +171,17 @@ The count must print `0`. Then write the rollback into root's record:
   umask 077
   case $(stat -c '%u %A' /var/lib/fleet/deploy-src) in 0\ d????-??-?) ;; *) echo 'REFUSED: /var/lib/fleet/deploy-src is not writable by root alone'; exit 1 ;; esac
   [ ! -e /var/lib/fleet/deploy-src/orbit-rollback-summary.sh ] && [ ! -L /var/lib/fleet/deploy-src/orbit-rollback-summary.sh ] || { echo 'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'; exit 1; }
-  SHA=$(git-as orbit -C /var/www/orbit rev-parse --verify HEAD) || exit
   set -C
   git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >/var/lib/fleet/deploy-src/orbit-rollback-summary.sh || { rm -f -- /var/lib/fleet/deploy-src/orbit-rollback-summary.sh; echo 'REFUSED: the summary.sh read failed'; exit 1; }
+)
+```
+
+```bash
+(
+  set -u
   trap 'rm -f -- /var/lib/fleet/deploy-src/orbit-rollback-summary.sh' EXIT
   [ "$(stat -c '%u %a' /var/lib/fleet/deploy-src/orbit-rollback-summary.sh)" = '0 600' ] || { echo 'REFUSED: orbit-rollback-summary.sh is not root 600'; exit 1; }
+  SHA=$(git-as orbit -C /var/www/orbit rev-parse --verify HEAD) || exit
   export ROOT=/var/www/orbit SHA
   bash -c '. /var/lib/fleet/deploy-src/orbit-rollback-summary.sh && deploy_record_rollback "${SHA:?}" runbook'
 )
