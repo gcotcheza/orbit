@@ -168,11 +168,15 @@ The count must print `0`. Then write the rollback into root's record:
 ```bash
 (
   set -u
-  LIBDIR=$(mktemp -d /var/lib/fleet/deploy-src/rollback.XXXXXXXX) || exit
-  trap 'rm -rf "${LIBDIR:?}"' EXIT
-  git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >"${LIBDIR:?}/summary.sh" || exit
   SHA=$(git-as orbit -C /var/www/orbit rev-parse --verify HEAD) || exit
-  ROOT=/var/www/orbit bash -c '. "$1/summary.sh" && deploy_record_rollback "$2" runbook' _ "${LIBDIR:?}" "${SHA:?}"
+  SHORT=${SHA:0:12}
+  [ ! -e /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" ] && [ ! -L /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" ] || { echo "REFUSED: orbit-rollback-${SHORT} is already there; read it, remove it, start again"; exit 1; }
+  install -d -m 700 /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" || exit
+  trap 'rm -rf -- /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"' EXIT
+  git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >/var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit
+  ROOT=/var/www/orbit
+  . /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit
+  deploy_record_rollback "${SHA:?}" runbook
 )
 ```
 

@@ -922,12 +922,16 @@ run_deploy "${PR_NUMBER}"
 equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
 
 fixture base-refs docker
+# shellcheck disable=SC1003  # the backslash ending a fixture line is the continuation under test
 printf '%s\n' 'FROM php:1 AS build' 'FROM php:1' 'COPY --from=composer:2 /a /b' 'COPY --from=build /c /d' 'COPY --from=0 /e /f' \
     'RUN --mount=type=cache,target=/x --mount=type=bind,from=node:22,source=/s,target=/t true' \
-    'RUN --mount=type=bind,from=build,target=/u --mount=from=1,target=/v true' >"${CASE}/buildcheck/docker/app/Dockerfile"
+    'RUN --mount=type=bind,from=build,target=/u --mount=from=1,target=/v true' \
+    'RUN --mount=type=cache,target=/y \  ' '# a comment inside the instruction' '' \
+    '    --mount=type=bind,from=example/mounted:1,target=/w true' \
+    'COPY \' '    --from=example/copied:1 /g /h' >"${CASE}/buildcheck/docker/app/Dockerfile"
 run_deploy "${PR_NUMBER}"
-equals 'COPY --from and RUN --mount from= images are pulled, stages and indices are not' "$(pulls)" \
-    $'pull composer:2\npull nginx\npull node:22\npull php:1'
+equals 'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not' "$(pulls)" \
+    $'pull composer:2\npull example/copied:1\npull example/mounted:1\npull nginx\npull node:22\npull php:1'
 
 fixture base-none docker
 printf 'FROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
@@ -959,6 +963,46 @@ equals 'a --gated-by-hand rescue pulls no base' "$(pulls)" ''
 contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
 contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
+
+# The rollback record block, run against a stand-in folder with a stub summary.sh.
+RB_FENCE="${WORK}/rollback-fence.sh"
+RB_SRC="${WORK}/rollback-src"
+RB_DIR="${RB_SRC}/orbit-rollback-rollbacktarg"
+if ! awk '/^```bash$/ { inb = 1; buf = ""; next }
+    /^```$/ && inb { inb = 0; if (index(buf, "deploy_record_rollback")) { n++; out = buf }; next }
+    inb { buf = buf $0 "\n" }
+    END { if (n != 1) exit 1; printf "%s", out }' "${RUNBOOK}" >"${RB_FENCE}"; then
+    fail 'the rollback record is not exactly one bash block in deploy.md'
+else
+    RB_TEXT=$(cat -- "${RB_FENCE}")
+    absent 'the rollback record takes no random directory' "${RB_TEXT}" 'mktemp'
+    contains 'it makes the app and sha named directory root-only' "${RB_TEXT}" \
+        'install -d -m 700 /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}" || exit'
+    contains 'and sources summary.sh by its literal path' "${RB_TEXT}" \
+        '. /var/lib/fleet/deploy-src/orbit-rollback-"${SHORT:?}"/summary.sh || exit'
+    absent 'and never through a positional parameter' "${RB_TEXT}" '$1'
+    printf '%s\n' 'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]%/*}")"; }' \
+        >"${WORK}/rollback-summary-stub.sh"
+    sed -E -i -e "s#git -C / --git-dir=[^ ]+ show [^ ]+#cat -- ${WORK}/rollback-summary-stub.sh#" \
+        -e 's#git-as orbit -C /var/www/orbit rev-parse --verify HEAD#printf %s rollbacktarget-sha#' \
+        -e "s#/var/lib/fleet/deploy-src#${RB_SRC}#g" "${RB_FENCE}"
+    if grep -qE '/var/lib/fleet|git-as |git -C ' "${RB_FENCE}"; then
+        fail 'the rollback record stand-in still names the real folder or git, so it was not run'
+    else
+        mkdir -m 755 -- "${RB_SRC}"
+        RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
+        contains 'the rollback record runs from a 700 directory named by app and short sha' "${RB_OUT}" \
+            'RECORDED rollbacktarget-sha runbook /var/www/orbit 700'
+        equals 'and removes it on the way out' "$(ls -A -- "${RB_SRC}")" ''
+        mkdir -m 700 -- "${RB_DIR}"
+        printf 'deploy_record_rollback() { echo PLANTED; }\n' >"${RB_DIR}/summary.sh"
+        RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
+        contains 'a rollback directory already there is refused' "${RB_OUT}" \
+            'REFUSED: orbit-rollback-rollbacktarg is already there; read it, remove it, start again'
+        absent 'and nothing stale in it is sourced' "${RB_OUT}" 'PLANTED'
+        equals 'and it is left for a person to read' "$(ls -A -- "${RB_DIR}")" 'summary.sh'
+    fi
+fi
 
 fixture moved-nginx nginx
 run_deploy "${PR_NUMBER}"
