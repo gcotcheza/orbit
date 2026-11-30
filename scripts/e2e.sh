@@ -415,7 +415,7 @@ checkout_is_live() {
 # one-off `docker run` against this tag and nothing else has created it; web
 # because `up` builds a missing image and never a stale one.
 step 'Building the sandbox images'
-"${COMPOSE[@]}" build app web
+"${COMPOSE[@]}" build --pull app web
 
 # Each waits on the marker its installer writes when it FINISHES: an empty
 # vendor/ or node_modules/ satisfies `[ -d ]` and the step then runs on nothing.

@@ -260,7 +260,7 @@ for mode in dev overlay; do
     equals "3 the ${mode} runner hands this checkout to the check" "$(cat "${C}/checker.log" 2>/dev/null)" "${R}"
     equals "3 and a check that counted a built tag lets the ${mode} gate on" "${RC}" 0
     contains '3 and the report reaches the operator' "${OUT}" 'built tags:       2'
-    contains "3 the ${mode} runner builds the web image under the gate's files" "$(cat "${C}/docker.log")" 'compose build web'
+    contains "3 the ${mode} runner builds the web image under the gate's files" "$(cat "${C}/docker.log")" 'compose build --pull web'
     contains "3 and reaches the floors step" "${OUT}" 'Stock images at their package floors (scripts/stock-image-floors.sh)'
 done
 t9_case() { # <label> <reason>

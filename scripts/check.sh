@@ -250,7 +250,7 @@ if [ "$mode" = overlay ]; then
     chown -R -P 115:119 "$here/storage"
     # Unconditionally: compose builds a MISSING image and never a stale one, so
     # without this every step below runs whatever the box holds. docs/DECISIONS.md
-    docker compose build app
+    docker compose build --pull app
     php_step composer install --no-interaction --no-progress
 fi
 
@@ -388,7 +388,7 @@ fi
 step 'Stock images at their package floors (scripts/stock-image-floors.sh)'
 # Built in both runners, as the overlay builds app. docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors
 bash -- "$here/scripts/apk-floors-test.sh" "$here"
-docker compose build web
+docker compose build --pull web
 bash -- "$here/scripts/stock-image-floors.sh" orbit/web:ci
 
 step 'Deploy mutants (scripts/deploy-mutants.sh)'
