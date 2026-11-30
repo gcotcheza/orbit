@@ -1005,6 +1005,17 @@ else
         absent 'and nothing stale is sourced' "${RB_OUT}" 'PLANTED'
         equals 'and it is left for a person to read' "$(ls -A -- "${RB_SRC}")" 'orbit-rollback-summary.sh'
         rm -f -- "${RB_FILE}"
+        ln -s -- "${RB_SRC}/nowhere" "${RB_FILE}"
+        RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
+        contains 'a dangling symlink there is refused' "${RB_OUT}" \
+            'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'
+        equals 'and it is left, with nothing written through it' "$(ls -A -- "${RB_SRC}")" 'orbit-rollback-summary.sh'
+        rm -f -- "${RB_FILE}"
+        grep -v '^  umask 077$' "${RB_FENCE}" >"${WORK}/rollback-fence-umask.sh"
+        RB_OUT=$(umask 022 && bash -- "${WORK}/rollback-fence-umask.sh" 2>&1)
+        contains 'a copy that is not root 600 is refused' "${RB_OUT}" 'REFUSED: orbit-rollback-summary.sh is not root 600'
+        absent 'and it is not sourced' "${RB_OUT}" 'RECORDED'
+        equals 'and it is removed' "$(ls -A -- "${RB_SRC}")" ''
         chmod 775 -- "${RB_SRC}"
         RB_OUT=$(bash -- "${RB_FENCE}" 2>&1)
         contains 'a deploy-src others can write to is refused' "${RB_OUT}" \
