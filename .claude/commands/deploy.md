@@ -36,7 +36,7 @@ Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/
 
 ## What it prints
 
-One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
+One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
 
 | line | means |
 |---|---|
@@ -60,11 +60,11 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `HOST VHOST UNKNOWN: …` | `DONE` carries `vhost-unknown`; run the `git diff` it prints, then the `HOST VHOST NEEDED` steps if it lists a file |
 | `REFUSED: …` | before `STEPS 1-10` nothing moved; inside the job it is a `FAILED`. `FAILED rc=…`: read the log, never re-run a step (at `VERIFY`: below) |
 
-**After a `FAILED` at `VERIFY`** the live-tripwire fires. Check, in this order:
+**After a `FAILED` at `VERIFY`** the live-tripwire fires. Check in order:
 
 1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop and investigate.
 2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
-3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
+3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
 (
@@ -94,7 +94,7 @@ Which PR; a phone look for UI changes; the vhost notice; the paperwork; log surp
 
 ## Authenticated writes — not part of the battery
 
-**⚠ EVERYTHING IN THIS SECTION CHANGES PRODUCTION DATA.** Prefer `scripts/e2e.sh` (a sandbox). A
+**⚠ EVERYTHING IN THIS SECTION CHANGES PRODUCTION DATA.** Prefer the `scripts/e2e.sh` sandbox. A
 write needs the CSRF token lifted **again, from the login response**.
 
 ```bash
@@ -116,7 +116,7 @@ rm -f "${HDR:?}" "${OUT:?}"
 )
 ```
 
-**Good:** `204`, then `200`. Each write repeats the lift, as below.
+**Good:** `204`, then `200`. Each write repeats the lift.
 
 **Pausing a route and restoring it**, one block. Never pause without the restore.
 
@@ -147,11 +147,11 @@ curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accep
 )
 ```
 
-**Good:** `204`, `200`, `200`, `200`, `[True]`. Anything else: still paused — put it back.
+**Good:** `204`, `200`, `200`, `200`, `[True]`. Not `[True]`: still paused — put it back.
 
 ## Rollback
 
-**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back the checkout on disk, and revert the merge for `main`.
+**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back the checkout on disk and revert the merge for `main`.
 
 **On disk:**
 
@@ -200,4 +200,4 @@ git push -u origin revert/<sha>
 gh pr create --draft --fill --base main --head revert/<sha>
 ```
 
-**Migrations are not reverted**: a destructive one needs its own written rollback.
+**Migrations are not reverted**: check each is additive; a destructive one needs its own rollback.
