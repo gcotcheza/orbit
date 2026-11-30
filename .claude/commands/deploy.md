@@ -32,7 +32,7 @@ heavy-work orbit-gate-pr<N> -- bash scripts/check.sh overlay
 heavy-work orbit-e2e-pr<N> -- bash scripts/e2e.sh
 ```
 
-Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/DEVELOPMENT.md` lists the five paths `scripts/e2e.sh` needs handed over.
+Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/DEVELOPMENT.md` lists the paths `scripts/e2e.sh` needs.
 
 ## What it prints
 
@@ -40,7 +40,7 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 
 | line | means |
 |---|---|
-| `LOCK … held` | one deploy at a time, by hand or from main; `another deploy holds …` refuses |
+| `LOCK … held` | one deploy at a time; `another deploy holds …` refuses |
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
 | `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge commit is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
@@ -51,21 +51,20 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
 | `HEALTH … healthy …` | `HEALTH TIMEOUT`: landed, battery **not** run, not a rollback |
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
-| `HOST VHOST NEEDED, NOT RUN …` | by hand: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx`, in this order; reload only when both say `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy that PR by hand |
+| `HOST VHOST NEEDED, NOT RUN …` | by hand, in order: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx` only if both said `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
-| `head unknown (…)` | landed; read the head as `orbit`; `DONE` carries `RED head unknown` |
+| `head unknown (…)` | landed; read the head as `orbit`; `DONE` says `RED head unknown` |
 | `HOST VHOST UNKNOWN: …` | `DONE` carries `vhost-unknown`; run the `git diff` it prints, then the `HOST VHOST NEEDED` steps if it lists a file |
 | `REFUSED: …` | before `STEPS 1-10` nothing moved; inside the job it is a `FAILED`. `FAILED rc=…`: read the log, never re-run a step (at `VERIFY`: below) |
 
 **After a `FAILED` at `VERIFY`** the live-tripwire fires. Check, in this order:
 
-1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`. Any `changed outside a deploy`, `hooks … changed` or `HEAD moved from` line is something else: stop and investigate.
+1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop and investigate.
 2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
-3. Re-run the read-only battery from root's mirror: the first block, then, only if it printed nothing, the second. Green → accept once with
-   `vps-health-check.sh --accept-tripwire orbit`. Red → roll back as the script prints.
+3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
 (
@@ -91,7 +90,7 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 
 ## What stays human
 
-Which PR; a phone look when the release touches anything you tap; the vhost notice; the paperwork; a surprise in the log.
+Which PR; a phone look for UI changes; the vhost notice; the paperwork; log surprises.
 
 ## Authenticated writes — not part of the battery
 
@@ -117,9 +116,9 @@ rm -f "${HDR:?}" "${OUT:?}"
 )
 ```
 
-**Good:** `204`, then `200`. A write goes inside its own copy of the lift, as below.
+**Good:** `204`, then `200`. Each write repeats the lift, as below.
 
-**Pausing a route, and putting it back** — one block. Never pause without the restore.
+**Pausing a route and restoring it**, one block. Never pause without the restore.
 
 ```bash
 (
@@ -148,12 +147,11 @@ curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accep
 )
 ```
 
-**Good:** `204`, `200`, `200` from each PATCH, `[True]` from the read. Anything but `[True]`: a route is
-still paused — put it back.
+**Good:** `204`, `200`, `200`, `200`, `[True]`. Anything else: still paused — put it back.
 
 ## Rollback
 
-**⚠ NOTHING ON THIS BOX CAN PUSH**, so the rollback is two things: the checkout on disk, and a revert of the merge commit for `main`.
+**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back the checkout on disk, and revert the merge for `main`.
 
 **On disk:**
 
@@ -188,10 +186,10 @@ The count must print `0`. Record the rollback: the first block, then, only if it
 ```
 
 It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**: step 4.5's
-`build --pull=false` and recreate when `docker/app`, `docker/web` or `docker-compose.yml` moved, assets,
-`build:retain`, `view:clear`, the drain, the four restarts, the two `verify.sh` blocks.
+`build --pull=false` and recreate if `docker/` or `docker-compose.yml` moved, assets, `build:retain`, `view:clear`, the drain,
+the four restarts, the `verify.sh` blocks.
 
-**For the record — the revert PR, from a root-owned private clone, never this tree nor a worktree of it:**
+**The revert PR, from a root-owned private clone, never this tree:**
 
 ```bash
 git clone git@github.com:gcotcheza/orbit.git /srv/worker-scratch/orbit-revert
@@ -202,5 +200,4 @@ git push -u origin revert/<sha>
 gh pr create --draft --fill --base main --head revert/<sha>
 ```
 
-**Migrations are not reverted** — check each is additive first; a destructive one needs its own
-written-down rollback.
+**Migrations are not reverted**: a destructive one needs its own written rollback.
