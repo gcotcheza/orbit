@@ -922,12 +922,16 @@ run_deploy "${PR_NUMBER}"
 equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
 
 fixture base-refs docker
+# shellcheck disable=SC1003  # the backslash ending a fixture line is the continuation under test
 printf '%s\n' 'FROM php:1 AS build' 'FROM php:1' 'COPY --from=composer:2 /a /b' 'COPY --from=build /c /d' 'COPY --from=0 /e /f' \
     'RUN --mount=type=cache,target=/x --mount=type=bind,from=node:22,source=/s,target=/t true' \
-    'RUN --mount=type=bind,from=build,target=/u --mount=from=1,target=/v true' >"${CASE}/buildcheck/docker/app/Dockerfile"
+    'RUN --mount=type=bind,from=build,target=/u --mount=from=1,target=/v true' \
+    'RUN --mount=type=cache,target=/y \  ' '# a comment inside the instruction' '' \
+    '    --mount=type=bind,from=example/mounted:1,target=/w true' \
+    'COPY \' '    --from=example/copied:1 /g /h' >"${CASE}/buildcheck/docker/app/Dockerfile"
 run_deploy "${PR_NUMBER}"
-equals 'COPY --from and RUN --mount from= images are pulled, stages and indices are not' "$(pulls)" \
-    $'pull composer:2\npull nginx\npull node:22\npull php:1'
+equals 'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not' "$(pulls)" \
+    $'pull composer:2\npull example/copied:1\npull example/mounted:1\npull nginx\npull node:22\npull php:1'
 
 fixture base-none docker
 printf 'FROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
@@ -959,6 +963,75 @@ equals 'a --gated-by-hand rescue pulls no base' "$(pulls)" ''
 contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
 contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
+
+RB_A="${WORK}/rollback-fence-a.sh"
+RB_B="${WORK}/rollback-fence-b.sh"
+RB_SRC="${WORK}/rollback-src"
+RB_FILE="${RB_SRC}/orbit-rollback-summary.sh"
+rb_fence() {
+    awk -v want="$1" '/^```bash$/ { inb = 1; buf = ""; next }
+        /^```$/ && inb { inb = 0; if (index(buf, want)) { n++; out = buf }; next }
+        inb { buf = buf $0 "\n" }
+        END { if (n != 1) exit 1; printf "%s", out }' "${RUNBOOK}"
+}
+if ! rb_fence 'summary.sh >/var/lib/fleet/deploy-src/orbit-rollback-summary.sh' >"${RB_A}"; then
+    fail 'the rollback record copy is not exactly one bash block in deploy.md'
+elif ! rb_fence 'deploy_record_rollback' >"${RB_B}"; then
+    fail 'the rollback record run is not exactly one bash block in deploy.md'
+else
+    RB_TEXT=$(cat -- "${RB_A}" "${RB_B}")
+    absent 'the rollback record takes no random directory' "${RB_TEXT}" 'mktemp'
+    equals 'every path it names under deploy-src is a fixed literal' \
+        "$(grep -ohE "/var/lib/fleet/deploy-src[^ '\";)|]*" "${RB_A}" "${RB_B}" | sort -u | tr '\n' ' ')" \
+        '/var/lib/fleet/deploy-src /var/lib/fleet/deploy-src/orbit-rollback-summary.sh '
+    absent 'the block that writes the copy never runs it' "$(cat -- "${RB_A}")" 'deploy_record_rollback'
+    contains 'the other sources it by that path in a child shell' "$(cat -- "${RB_B}")" \
+        "bash -c '. /var/lib/fleet/deploy-src/orbit-rollback-summary.sh && deploy_record_rollback"
+    absent 'and never through a positional parameter' "${RB_TEXT}" '$1'
+    # summary.sh's root-only check judges BASH_SOURCE[last]; sourced from a saved block, that is the block's file.
+    printf '%s\n' '[ "${BASH_SOURCE[-1]}" = "${BASH_SOURCE[0]}" ] || { echo "REFUSED: judged ${BASH_SOURCE[-1]}"; return 1; }' \
+        'deploy_record_rollback() { echo "RECORDED $1 $2 ${ROOT} $(stat -c %a -- "${BASH_SOURCE[0]}")"; }' \
+        >"${WORK}/rollback-summary-stub.sh"
+    RB_UID=$(id -u)
+    sed -E -i -e "s#git -C / --git-dir=[^ ]+ show [^ ]+#cat -- ${WORK}/rollback-summary-stub.sh#" \
+        -e "s#(\\) in .?)0([\\ ])#\\1${RB_UID}\\2#" \
+        -e "s#/var/lib/fleet/deploy-src#${RB_SRC}#g" "${RB_A}"
+    sed -E -i -e 's#git-as orbit -C /var/www/orbit rev-parse --verify HEAD#printf %s rollbacktarget-sha#' \
+        -e "s#(= .)0( 600.)#\\1${RB_UID}\\2#" \
+        -e "s#/var/lib/fleet/deploy-src#${RB_SRC}#g" "${RB_B}"
+    if grep -qE '/var/lib/fleet|git-as |git -C ' "${RB_A}" "${RB_B}" \
+        || ! grep -qF "in ${RB_UID}\\ d" "${RB_A}" || ! grep -qF "= '${RB_UID} 600'" "${RB_B}"; then
+        fail 'the rollback record stand-in still names the real folder, git or root, so it was not run'
+    else
+        mkdir -m 755 -- "${RB_SRC}"
+        RB_OUT=$(bash -- "${RB_A}" 2>&1 && bash -- "${RB_B}" 2>&1)
+        contains 'the rollback record runs from a 600 copy at its fixed path' "${RB_OUT}" \
+            'RECORDED rollbacktarget-sha runbook /var/www/orbit 600'
+        equals 'and removes it on the way out' "$(ls -A -- "${RB_SRC}")" ''
+        printf 'deploy_record_rollback() { echo PLANTED; }\n' >"${RB_FILE}"
+        RB_OUT=$(bash -- "${RB_A}" 2>&1)
+        contains 'a copy already there is refused' "${RB_OUT}" \
+            'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'
+        equals 'and it is left for a person to read' "$(cat -- "${RB_FILE}")" 'deploy_record_rollback() { echo PLANTED; }'
+        rm -f -- "${RB_FILE}"
+        ln -s -- "${RB_SRC}/nowhere" "${RB_FILE}"
+        RB_OUT=$(bash -- "${RB_A}" 2>&1)
+        contains 'a dangling symlink there is refused' "${RB_OUT}" \
+            'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'
+        equals 'and it is left, with nothing written through it' "$(ls -A -- "${RB_SRC}")" 'orbit-rollback-summary.sh'
+        rm -f -- "${RB_FILE}"
+        grep -v '^  umask 077$' "${RB_A}" >"${WORK}/rollback-fence-a-umask.sh"
+        RB_OUT=$(umask 022 && bash -- "${WORK}/rollback-fence-a-umask.sh" 2>&1 && bash -- "${RB_B}" 2>&1)
+        contains 'a copy that is not root 600 is refused' "${RB_OUT}" 'REFUSED: orbit-rollback-summary.sh is not root 600'
+        absent 'and it is not sourced' "${RB_OUT}" 'RECORDED'
+        equals 'and it is removed' "$(ls -A -- "${RB_SRC}")" ''
+        chmod 775 -- "${RB_SRC}"
+        RB_OUT=$(bash -- "${RB_A}" 2>&1)
+        contains 'a deploy-src others can write to is refused' "${RB_OUT}" \
+            "REFUSED: ${RB_SRC} is not writable by root alone"
+        equals 'and nothing is written there' "$(ls -A -- "${RB_SRC}")" ''
+    fi
+fi
 
 fixture moved-nginx nginx
 run_deploy "${PR_NUMBER}"

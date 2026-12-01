@@ -317,16 +317,25 @@ mutant 'an export with no Dockerfile pulls nothing and moves on' deploy.sh \
     'an export with no Dockerfile is refused'
 mutant 'a COPY --from image is not pulled' deploy.sh \
     '/^            k == "COPY" { /d' \
-    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
 mutant 'a RUN --mount from= image is not pulled' deploy.sh \
     '/^            k == "RUN" { /d' \
-    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
 mutant 'a COPY --from stage name is pulled' deploy.sh \
     's/function ref(r) { if (!(tolower(r) in stage) \&\& /function ref(r) { if (/' \
-    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
 mutant 'a COPY --from stage index is pulled' deploy.sh \
     's/ \&\& r !~ \/^\[0-9\]+\$\/) print r }/) print r }/' \
-    'COPY --from and RUN --mount from= images are pulled, stages and indices are not'
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
+mutant 'a continued Dockerfile line is not joined' deploy.sh \
+    '/held = held \$0 " "; next }/d' \
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
+mutant 'a comment inside a continued line ends it' deploy.sh \
+    's|/^\[ \\t\]\*#/ { next }||' \
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
+mutant 'a blank line inside a continued line ends it' deploy.sh \
+    '/held != "" && /d' \
+    'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not'
 mutant 'a Dockerfile naming no base passes' deploy.sh \
     's/|| refuse "the Dockerfile \$f names no base/|| : "the Dockerfile $f names no base/' \
     'a Dockerfile naming no base is refused' 'a Dockerfile naming no base: STEP 1 never ran'

@@ -344,7 +344,10 @@ pull_bases() {
     bc="${FLEET_COMPOSE_LIB%/*}/../../../buildcheck"
     for f in "$bc"/docker/*/Dockerfile; do
         [ -f "$f" ] || refuse "fleet-deploy's export $bc holds no docker/*/Dockerfile, so no base could be named and nothing moved: $f is not a regular file."
-        out=$(awk '{ k = toupper($1) }
+        out=$(awk '/^[ \t]*#/ { next }
+            /\\[ \t]*$/ { sub(/\\[ \t]*$/, ""); held = held $0 " "; next }
+            held != "" && /^[ \t]*$/ { next }
+            { $0 = held $0; held = ""; k = toupper($1) }
             k == "FROM" { i = 2; while ($i ~ /^--/) i++; if (!(tolower($i) in stage) && $i != "scratch") print $i; if (toupper($(i + 1)) == "AS") stage[tolower($(i + 2))] = 1 }
             k == "COPY" { for (i = 2; $i ~ /^--/; i++) if (sub(/^--from=/, "", $i)) ref($i) }
             k == "RUN" { for (i = 2; $i ~ /^--/; i++) if (sub(/^--mount=/, "", $i)) { n = split($i, o, ","); for (j = 1; j <= n; j++) if (sub(/^from=/, "", o[j])) ref(o[j]) } }

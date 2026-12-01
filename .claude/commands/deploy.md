@@ -32,15 +32,15 @@ heavy-work orbit-gate-pr<N> -- bash scripts/check.sh overlay
 heavy-work orbit-e2e-pr<N> -- bash scripts/e2e.sh
 ```
 
-Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/DEVELOPMENT.md` lists the five paths `scripts/e2e.sh` needs handed over.
+Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/DEVELOPMENT.md` lists the paths `scripts/e2e.sh` needs.
 
 ## What it prints
 
-One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
+One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
 
 | line | means |
 |---|---|
-| `LOCK … held` | one deploy at a time, by hand or from main; `another deploy holds …` refuses |
+| `LOCK … held` | one deploy at a time; `another deploy holds …` refuses |
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
 | `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge commit is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
@@ -51,21 +51,20 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
 | `HEALTH … healthy …` | `HEALTH TIMEOUT`: landed, battery **not** run, not a rollback |
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
-| `HOST VHOST NEEDED, NOT RUN …` | by hand: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx`, in this order; reload only when both say `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy that PR by hand |
+| `HOST VHOST NEEDED, NOT RUN …` | by hand, in order: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx` only if both said `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
-| `head unknown (…)` | landed; read the head as `orbit`; `DONE` carries `RED head unknown` |
+| `head unknown (…)` | landed; read the head as `orbit`; `DONE` says `RED head unknown` |
 | `HOST VHOST UNKNOWN: …` | `DONE` carries `vhost-unknown`; run the `git diff` it prints, then the `HOST VHOST NEEDED` steps if it lists a file |
 | `REFUSED: …` | before `STEPS 1-10` nothing moved; inside the job it is a `FAILED`. `FAILED rc=…`: read the log, never re-run a step (at `VERIFY`: below) |
 
-**After a `FAILED` at `VERIFY`** the live-tripwire fires. Check, in this order:
+**After a `FAILED` at `VERIFY`** the live-tripwire fires. Check in order:
 
-1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`. Any `changed outside a deploy`, `hooks … changed` or `HEAD moved from` line is something else: stop and investigate.
+1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop and investigate.
 2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
-3. Re-run the read-only battery from root's mirror: the first block, then, only if it printed nothing, the second. Green → accept once with
-   `vps-health-check.sh --accept-tripwire orbit`. Red → roll back as the script prints.
+3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
 (
@@ -91,11 +90,11 @@ One line per phase; the whole run in `/root/personal-vps-deploys/orbit/<utc>-pr<
 
 ## What stays human
 
-Which PR; a phone look when the release touches anything you tap; the vhost notice; the paperwork; a surprise in the log.
+Which PR; a phone look for UI changes; the vhost notice; the paperwork; log surprises.
 
 ## Authenticated writes — not part of the battery
 
-**⚠ EVERYTHING IN THIS SECTION CHANGES PRODUCTION DATA.** Prefer `scripts/e2e.sh` (a sandbox). A
+**⚠ EVERYTHING IN THIS SECTION CHANGES PRODUCTION DATA.** Prefer the `scripts/e2e.sh` sandbox. A
 write needs the CSRF token lifted **again, from the login response**.
 
 ```bash
@@ -117,9 +116,9 @@ rm -f "${HDR:?}" "${OUT:?}"
 )
 ```
 
-**Good:** `204`, then `200`. A write goes inside its own copy of the lift, as below.
+**Good:** `204`, then `200`. Each write repeats the lift.
 
-**Pausing a route, and putting it back** — one block. Never pause without the restore.
+**Pausing a route and restoring it**, one block. Never pause without the restore.
 
 ```bash
 (
@@ -148,12 +147,11 @@ curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accep
 )
 ```
 
-**Good:** `204`, `200`, `200` from each PATCH, `[True]` from the read. Anything but `[True]`: a route is
-still paused — put it back.
+**Good:** `204`, `200`, `200`, `200`, `[True]`. Not `[True]`: still paused — put it back.
 
 ## Rollback
 
-**⚠ NOTHING ON THIS BOX CAN PUSH**, so the rollback is two things: the checkout on disk, and a revert of the merge commit for `main`.
+**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back the checkout on disk and revert the merge for `main`.
 
 **On disk:**
 
@@ -163,24 +161,35 @@ git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm 
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
-The count must print `0`. Then write the rollback into root's record:
+The count must print `0`. Record the rollback: the first block, then, only if it printed nothing, the second:
 
 ```bash
 (
   set -u
-  LIBDIR=$(mktemp -d /var/lib/fleet/deploy-src/rollback.XXXXXXXX) || exit
-  trap 'rm -rf "${LIBDIR:?}"' EXIT
-  git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >"${LIBDIR:?}/summary.sh" || exit
-  SHA=$(git-as orbit -C /var/www/orbit rev-parse --verify HEAD) || exit
-  ROOT=/var/www/orbit bash -c '. "$1/summary.sh" && deploy_record_rollback "$2" runbook' _ "${LIBDIR:?}" "${SHA:?}"
+  umask 077
+  case $(stat -c '%u %A' /var/lib/fleet/deploy-src) in 0\ d????-??-?) ;; *) echo 'REFUSED: /var/lib/fleet/deploy-src is not writable by root alone'; exit 1 ;; esac
+  [ ! -e /var/lib/fleet/deploy-src/orbit-rollback-summary.sh ] && [ ! -L /var/lib/fleet/deploy-src/orbit-rollback-summary.sh ] || { echo 'REFUSED: orbit-rollback-summary.sh is already there; read it, remove it, start again'; exit 1; }
+  set -C
+  git -C / --git-dir=/srv/engineering-standards/.git show refs/remotes/origin/main:scripts/lib/deploy/summary.sh >/var/lib/fleet/deploy-src/orbit-rollback-summary.sh || { rm -f -- /var/lib/fleet/deploy-src/orbit-rollback-summary.sh; echo 'REFUSED: the summary.sh read failed'; exit 1; }
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or a `REFUSED:` line naming why. Then **rebuild what the deploy built** — the step 4.5 `build --pull=false` and recreate (app, horizon,
-scheduler, web) when `docker/app`, `docker/web` or `docker-compose.yml` moved, asset build,
-`build:retain`, `view:clear`, the drain, the four restarts, then the two `verify.sh` blocks above.
+```bash
+(
+  set -u
+  trap 'rm -f -- /var/lib/fleet/deploy-src/orbit-rollback-summary.sh' EXIT
+  [ "$(stat -c '%u %a' /var/lib/fleet/deploy-src/orbit-rollback-summary.sh)" = '0 600' ] || { echo 'REFUSED: orbit-rollback-summary.sh is not root 600'; exit 1; }
+  SHA=$(git-as orbit -C /var/www/orbit rev-parse --verify HEAD) || exit
+  export ROOT=/var/www/orbit SHA
+  bash -c '. /var/lib/fleet/deploy-src/orbit-rollback-summary.sh && deploy_record_rollback "${SHA:?}" runbook'
+)
+```
 
-**For the record — the revert PR, from a root-owned private clone, never this tree nor a worktree of it:**
+It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**: step 4.5's
+`build --pull=false` and recreate if `docker/` or `docker-compose.yml` moved, assets, `build:retain`, `view:clear`, the drain,
+the four restarts, the `verify.sh` blocks.
+
+**The revert PR, from a root-owned private clone, never this tree:**
 
 ```bash
 git clone git@github.com:gcotcheza/orbit.git /srv/worker-scratch/orbit-revert
@@ -191,5 +200,4 @@ git push -u origin revert/<sha>
 gh pr create --draft --fill --base main --head revert/<sha>
 ```
 
-**Migrations are not reverted** — check each is additive first; a destructive one needs its own
-written-down rollback.
+**Migrations are not reverted**: check each is additive; a destructive one needs its own rollback.

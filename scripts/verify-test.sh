@@ -679,8 +679,8 @@ swap() {
 
 stand_in_fences() {
     local q="'"
-    fence_with "${DEPLOY_MD}" 'umask 077' > "${WORK}/fence-a.sh" \
-        || { fail 'fence A (umask 077) is not exactly one bash block in deploy.md'; return 1; }
+    fence_with "${DEPLOY_MD}" 'show main:scripts/verify.sh' > "${WORK}/fence-a.sh" \
+        || { fail 'fence A (the mirror read of verify.sh) is not exactly one bash block in deploy.md'; return 1; }
     fence_with "${DEPLOY_MD}" "orbit-verify.sh${q} EXIT" > "${WORK}/fence-b.sh" \
         || { fail 'fence B (the trap on orbit-verify.sh) is not exactly one bash block in deploy.md'; return 1; }
     swap 'the mirror read' "${WORK}/fence-a.sh" 'git --git-dir=[^ ]+ show main:scripts/verify\.sh' \
