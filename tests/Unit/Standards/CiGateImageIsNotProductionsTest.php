@@ -149,6 +149,18 @@ final class CiGateImageIsNotProductionsTest extends TestCase
         );
     }
 
+    /** docs/DECISIONS.md, gate-builds-pull-their-base */
+    #[Test]
+    public function the_browser_gate_builds_its_images_from_a_fresh_base(): void
+    {
+        $this->assertStringContainsString(
+            '"${COMPOSE[@]}" build --pull app web',
+            $this->commandsIn('scripts/e2e.sh'),
+            'scripts/e2e.sh no longer builds app and web with --pull, so the browser gate can run on a base '
+            .'image the box cached weeks ago.'
+        );
+    }
+
     /** @return list<string> */
     private function images(string $relative): array
     {

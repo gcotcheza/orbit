@@ -121,11 +121,12 @@ final class ToolchainPinsTest extends TestCase
     #[Test]
     public function every_pecl_extension_in_the_app_image_names_an_exact_version(): void
     {
-        preg_match_all('/\bpecl install\b([^;\\\\\n]*)/', $this->read('docker/app/Dockerfile'), $installs);
+        $dockerfile = (string) preg_replace('/\\\\\r?\n/', ' ', $this->read('docker/app/Dockerfile'));
+        preg_match_all('/\bpecl install\b([^;&|\\\\\n]*)/', $dockerfile, $installs);
         $packages = preg_split('/\s+/', trim(implode(' ', $installs[1])), -1, PREG_SPLIT_NO_EMPTY) ?: [];
         $packages = array_values(array_filter($packages, fn (string $word): bool => ! str_starts_with($word, '-')));
 
-        $this->assertNotEmpty($packages, 'docker/app/Dockerfile no longer runs `pecl install`, so nothing here checks its pins.');
+        $this->assertNotEmpty($packages, 'docker/app/Dockerfile names no package after `pecl install`, so nothing here checks its pins.');
         foreach ($packages as $package) {
             $this->assertMatchesRegularExpression(
                 '/^[a-z0-9_]+-\d+\.\d+\.\d+$/',

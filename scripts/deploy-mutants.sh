@@ -304,7 +304,7 @@ mutant 'the base is never pulled' deploy.sh \
     '/"\$DOCKER" pull "\$img" 2>&1) || { detail/d' \
     'a rebuild pulls every base its Dockerfiles name'
 mutant 'the no-digest refusal is deleted' deploy.sh \
-    '/refuse "the base \$img was pulled but docker names no digest for it/d' \
+    '/refuse "the base \$img was pulled but docker names no digest for it/s/|| refuse .*/|| :/' \
     'a pulled base with no digest is refused'
 mutant 'a build stage is pulled as a base' deploy.sh \
     's/if (!(tolower(\$i) in stage) \&\& \$i != "scratch") print \$i;/print $i;/' \

@@ -109,7 +109,8 @@ if stack_is_foreign; then
         else
             printf 'Refusing to run the gate against it. Bring a sandbox stack up from THIS directory\n'
             printf 'and name it on the same command line (web is left out: it publishes 127.0.0.1:3085):\n'
-            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build postgres redis app\n'
+            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml build --pull app\n'
+            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d postgres redis app\n'
         fi
         printf '  COMPOSE_PROJECT_NAME=orbit-<name> bash scripts/check.sh %s\n' "$mode"
     } >&2
