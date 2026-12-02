@@ -88,7 +88,8 @@ case "${CMD}" in
         say 'next:'
         note "cd ${DIR}"
         note "COMPOSE_PROJECT_NAME=orbit-${NAME} bash scripts/check.sh overlay   (nothing up)"
-        note "dev only: COMPOSE_PROJECT_NAME=orbit-${NAME} docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build postgres redis app"
+        note "dev only: COMPOSE_PROJECT_NAME=orbit-${NAME} docker compose -f docker-compose.yml -f docker-compose.ci.yml build --pull app"
+        note "    then: COMPOSE_PROJECT_NAME=orbit-${NAME} docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d postgres redis app"
         ;;
 
     remove | rm)

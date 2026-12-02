@@ -300,6 +300,12 @@ mutant 'a base named by a build argument is pulled' deploy.sh \
 mutant 'a pulled base with no digest passes' deploy.sh \
     's/ 2>\/dev\/null) && \[ -n "\$digest" \] \\$/ 2>\/dev\/null) \\/' \
     'a pulled base with no digest is refused'
+mutant 'the base is never pulled' deploy.sh \
+    '/"\$DOCKER" pull "\$img" 2>&1) || { detail/d' \
+    'a rebuild pulls every base its Dockerfiles name'
+mutant 'the no-digest refusal is deleted' deploy.sh \
+    '/refuse "the base \$img was pulled but docker names no digest for it/s/|| refuse .*/|| :/' \
+    'a pulled base with no digest is refused'
 mutant 'a build stage is pulled as a base' deploy.sh \
     's/if (!(tolower(\$i) in stage) \&\& \$i != "scratch") print \$i;/print $i;/' \
     'a build stage, scratch and a --platform flag are not pulled as bases'

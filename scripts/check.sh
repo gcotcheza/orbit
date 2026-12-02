@@ -109,7 +109,8 @@ if stack_is_foreign; then
         else
             printf 'Refusing to run the gate against it. Bring a sandbox stack up from THIS directory\n'
             printf 'and name it on the same command line (web is left out: it publishes 127.0.0.1:3085):\n'
-            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build postgres redis app\n'
+            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml build --pull app\n'
+            printf '  COMPOSE_PROJECT_NAME=orbit-<name> docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d postgres redis app\n'
         fi
         printf '  COMPOSE_PROJECT_NAME=orbit-<name> bash scripts/check.sh %s\n' "$mode"
     } >&2
@@ -250,7 +251,7 @@ if [ "$mode" = overlay ]; then
     chown -R -P 115:119 "$here/storage"
     # Unconditionally: compose builds a MISSING image and never a stale one, so
     # without this every step below runs whatever the box holds. docs/DECISIONS.md
-    docker compose build app
+    docker compose build --pull app
     php_step composer install --no-interaction --no-progress
 fi
 
@@ -388,7 +389,7 @@ fi
 step 'Stock images at their package floors (scripts/stock-image-floors.sh)'
 # Built in both runners, as the overlay builds app. docs/DECISIONS.md, the-stock-images-are-built-to-their-package-floors
 bash -- "$here/scripts/apk-floors-test.sh" "$here"
-docker compose build web
+docker compose build --pull web
 bash -- "$here/scripts/stock-image-floors.sh" orbit/web:ci
 
 step 'Deploy mutants (scripts/deploy-mutants.sh)'

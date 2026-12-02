@@ -117,7 +117,9 @@ contains 'add fetched origin first' "$(cat "${GIT_ARGV_LOG}")" 'fetch origin'
 contains 'add prints the overlay gate under its own project' "${OUT}" \
     'COMPOSE_PROJECT_NAME=orbit-feat-my-thing bash scripts/check.sh overlay   (nothing up)'
 contains 'add prints the sandbox line as dev only' "${OUT}" \
-    'dev only: COMPOSE_PROJECT_NAME=orbit-feat-my-thing docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d --build postgres redis app'
+    'dev only: COMPOSE_PROJECT_NAME=orbit-feat-my-thing docker compose -f docker-compose.yml -f docker-compose.ci.yml build --pull app'
+contains 'add prints the stack-up line after the build' "${OUT}" \
+    'then: COMPOSE_PROJECT_NAME=orbit-feat-my-thing docker compose -f docker-compose.yml -f docker-compose.ci.yml up -d postgres redis app'
 
 run add feat/My-Thing
 nonzero 'add over an existing directory' "${RC}"

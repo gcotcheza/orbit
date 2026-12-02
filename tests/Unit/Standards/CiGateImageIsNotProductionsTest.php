@@ -125,7 +125,7 @@ final class CiGateImageIsNotProductionsTest extends TestCase
         }
 
         $this->assertStringContainsString(
-            'docker compose build app',
+            'docker compose build --pull app',
             $branch[1],
             'The overlay runner does not build its own image. Compose builds a MISSING image and '
             .'never a stale one, so a tag of its own without a build of its own leaves every step '
@@ -140,12 +140,24 @@ final class CiGateImageIsNotProductionsTest extends TestCase
     {
         $code = $this->commandsIn(self::GATE);
 
-        $this->assertStringContainsString('docker compose build web', $code);
+        $this->assertStringContainsString('docker compose build --pull web', $code);
         $this->assertStringContainsString(
             'bash -- "$here/scripts/stock-image-floors.sh" '.$this->serviceImage(self::OVERLAY, 'web'),
             $code,
             self::GATE.' does not run the floors check over the tag '.self::OVERLAY.' gives web, '
             .'so it judges some other image than the one it just built.'
+        );
+    }
+
+    /** docs/DECISIONS.md, gate-builds-pull-their-base */
+    #[Test]
+    public function the_browser_gate_builds_its_images_from_a_fresh_base(): void
+    {
+        $this->assertStringContainsString(
+            '"${COMPOSE[@]}" build --pull app web',
+            $this->commandsIn('scripts/e2e.sh'),
+            'scripts/e2e.sh no longer builds app and web with --pull, so the browser gate can run on a base '
+            .'image the box cached weeks ago.'
         );
     }
 
