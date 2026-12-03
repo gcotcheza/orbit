@@ -574,6 +574,12 @@ run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin" FAKE_NPM_MOVES_L
 refused_red '14 a lock that moves during npm ci' 'check.sh: node_modules/ still does not match package-lock.json after npm ci'
 absent '14 and no node step runs on it' "$(cat "${C}/npm.log")" 'audit --audit-level'
 
+node_root npm-endless '{"v": 2}'
+ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
+equals '14 after exactly one npm ci' "$(npm_cis)" 1
+
 if [ "${fails}" -ne 0 ]; then
     printf '\ncheck-test: %s check(s) failed\n' "${fails}" >&2
     exit 1
