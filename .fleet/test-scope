@@ -1,0 +1,31 @@
+# T1 test scope (fleet standards): one `<docs|non-ui> <dir/ | *.ext | path>` per line; unlisted paths are UI.
+# Why each line, and what is left out on purpose: docs/DECISIONS.md, orbit-declares-its-test-scope
+docs docs/
+docs design/
+docs README.md
+non-ui docs/DECISIONS.md
+non-ui CLAUDE.md
+non-ui .claude/
+non-ui scripts/check.sh
+non-ui scripts/check-test.sh
+non-ui scripts/test-scope-test.sh
+non-ui scripts/deploy.sh
+non-ui scripts/deploy-test.sh
+non-ui scripts/deploy-lib-test.sh
+non-ui scripts/deploy-mutants.sh
+non-ui scripts/docs-only.sh
+non-ui scripts/verify.sh
+non-ui scripts/verify-test.sh
+non-ui scripts/worktree.sh
+non-ui scripts/worktree-test.sh
+non-ui scripts/guard-lint.sh
+non-ui scripts/run-capped-test.sh
+non-ui scripts/lib/gate/run-capped.sh
+non-ui scripts/lib/gate/apk-floors.sh
+non-ui scripts/apk-floors-test.sh
+non-ui scripts/stock-image-floors.sh
+non-ui scripts/audit-allowlist.txt
+non-ui scripts/lib/npm-audit-allowlist.mjs
+non-ui scripts/tests/
+non-ui scripts/hooks/
+non-ui scripts/install-hooks.sh
