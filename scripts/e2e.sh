@@ -419,10 +419,10 @@ step 'Building the sandbox images'
 
 # Each needs its installer's finished-marker and the lock's hash, stamped inside the folder
 # from before the install: a wiped folder forgets it, a moved lock no longer matches it.
-installed_from() { # MARKER STAMP LOCK, both read as the tree's owner; a lock it cannot hash never matches
+installed_from() { # MARKER STAMP LOCK, read as the tree's owner, the stamp to 256 bytes; an unhashable lock never matches
     local sum
     [ -f "$1" ] && sum="$(e2e_as_owner "$APP_UID" "$APP_GID" sha256sum -- "$3")" \
-        && [ "$(e2e_as_owner "$APP_UID" "$APP_GID" cat -- "$2" 2>/dev/null)" = "${sum}" ]
+        && [ "$(e2e_as_owner "$APP_UID" "$APP_GID" head -c 256 -- "$2" 2>/dev/null)" = "${sum}" ]
 }
 
 if ! installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lock; then
