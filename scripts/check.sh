@@ -194,7 +194,7 @@ php_step() {
 
 # npm's `.package-lock.json` marks a finished install, not which lock it was; the lock's hash,
 # taken before `npm ci` and kept inside node_modules/, does. docs/DECISIONS.md, the-gate-installs-when-the-lock-moved
-node_lock_ok='[ "$(cat node_modules/.package-lock.sha256 2>/dev/null)" = "$(sha256sum package-lock.json)" ]'
+node_lock_ok='[ "$(head -c 256 node_modules/.package-lock.sha256 2>/dev/null)" = "$(sha256sum package-lock.json)" ]'
 node_install="$node_lock_ok"' || { sum=$(sha256sum package-lock.json) && npm ci --no-audit --fund=false && printf "%s\n" "$sum" >node_modules/.package-lock.sha256; }'
 node_verify="$node_lock_ok"' || { echo "check.sh: node_modules/ still does not match package-lock.json after npm ci" >&2; exit 1; }'
 
