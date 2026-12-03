@@ -419,8 +419,10 @@ step 'Building the sandbox images'
 
 # Each needs its installer's finished-marker and the lock's hash, stamped inside the folder
 # from before the install: a wiped folder forgets it, a moved lock no longer matches it.
-installed_from() { # MARKER STAMP LOCK
-    [ -f "$1" ] && [ "$(cat -- "$2" 2>/dev/null)" = "$(sha256sum -- "$3")" ]
+installed_from() { # MARKER STAMP LOCK, both read as the tree's owner; a lock it cannot hash never matches
+    local sum
+    [ -f "$1" ] && sum="$(e2e_as_owner "$APP_UID" "$APP_GID" sha256sum -- "$3")" \
+        && [ "$(e2e_as_owner "$APP_UID" "$APP_GID" cat -- "$2" 2>/dev/null)" = "${sum}" ]
 }
 
 if ! installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lock; then
@@ -433,8 +435,9 @@ if ! installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lo
     step instead, then re-run this script."
     fi
     step 'composer install'
+    # composer keeps vendor/ through a failed install, so the old stamp goes first; the node install wipes its own folder.
     docker run --rm -u "${APP_UID}:${APP_GID}" -v "$ROOT":/var/www/html -w /var/www/html \
-        "$APP_IMAGE" sh -c 'sum=$(sha256sum composer.lock) && composer install --no-interaction --no-progress && printf "%s\n" "$sum" >vendor/.composer-lock.sha256'
+        "$APP_IMAGE" sh -c 'rm -f vendor/.composer-lock.sha256 && sum=$(sha256sum composer.lock) && composer install --no-interaction --no-progress && printf "%s\n" "$sum" >vendor/.composer-lock.sha256'
     installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lock \
         || fail 'vendor/ still does not match composer.lock after composer install: the lock moved during it, or it wrote no stamp'
 fi

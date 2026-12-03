@@ -25,14 +25,18 @@ printf '#!/bin/sh\ncase "$1" in rev-parse) echo %s ;; esac\n' "${FAKE_SHA}" >"${
 printf '#!/bin/bash\ndocker "$@"\n' >"${BIN}/docker"
 chmod 0755 "${BIN}/fake-git" "${BIN}/docker"
 
-# An install in ROOT leaves its marker and the stamp of the lock it saw, or a wrong one where FAKE_STALE names DIR.
-fake_install() { # ROOT DIR MARKER STAMP LOCK
-    mkdir -p "$1/$2" && : >"$1/$2/$3"
-    if [ "${FAKE_STALE:-}" = "$2" ]; then echo stale; else (cd "$1" && sha256sum -- "$5"); fi >"$1/$2/$4"
-}
-export -f fake_install
+# Stub installers for e2e.sh's own install `sh -c`: FAKE_MOVE=<tool> moves its lock mid-install, FAKE_FAIL=<tool> fails it.
+TOOLS="${WORK}/tools"
+mkdir -m 0755 "${TOOLS}"
+printf '%s\n' '#!/bin/sh' 'mkdir -p vendor && : >vendor/autoload.php || exit 1' \
+    '[ "${FAKE_MOVE:-}" != composer ] || echo moved >>composer.lock' '[ "${FAKE_FAIL:-}" != composer ]' >"${TOOLS}/composer"
+printf '%s\n' '#!/bin/sh' '[ "$1" = ci ] || exit 1' \
+    'rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json || exit 1' \
+    '[ "${FAKE_MOVE:-}" != npm ] || echo moved >>package-lock.json' '[ "${FAKE_FAIL:-}" != npm ]' >"${TOOLS}/npm"
+chmod 0755 "${TOOLS}/composer" "${TOOLS}/npm"
+export TOOLS
 
-# Every docker call is logged; an install stamps (fake_install), composer's may plant a link (FAKE_PLANT); `up` fails.
+# Every docker call is logged; an install runs its real `sh -c` as uid 115 on the stubs, composer's may plant a link (FAKE_PLANT); `up` fails.
 docker() {
     printf '%s\n' "$*" >>"${FAKE_DIR}/docker.argv"
     local arg root='' after_v=''
@@ -41,13 +45,15 @@ docker() {
         after_v=${arg}
     done
     case " $* " in
-        *' npm ci '*) fake_install "${root}" node_modules .package-lock.json .package-lock.sha256 package-lock.json ;;
-        *' composer install '*)
-            fake_install "${root}" vendor autoload.php .composer-lock.sha256 composer.lock
-            if [ -n "${FAKE_PLANT:-}" ]; then
+        *' npm ci '*|*' composer install '*)
+            if [ -n "${FAKE_PLANT:-}" ] && [ "${*#* composer install }" != "$*" ]; then
                 rm -f -- "${FAKE_TREE}/.env.e2e" "${FAKE_TREE}/.env" \
                     && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env.e2e" && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env"
-            fi ;;
+            fi
+            local last
+            for last in "$@"; do :; done
+            (cd -- "${root}" && setpriv --reuid=115 --regid=119 --clear-groups -- \
+                env PATH="${TOOLS}:/usr/bin:/bin" sh -c "${last}") || return ;;
         *' up -d --wait '*)
             local prev='' a
             for a in "$@"; do
@@ -246,6 +252,7 @@ equals '7 and no lane is left' "$(ls -A "${LANES}")" ''
 installed() { # DIR MARKER STAMP LOCK [stamp text]: FAKE_TREE's DIR as an install from LOCK left it
     mkdir -p "${FAKE_TREE}/$1" && : >"${FAKE_TREE}/$1/$2"
     if [ $# -gt 4 ]; then printf '%s\n' "$5"; else (cd "${FAKE_TREE}" && sha256sum -- "$4"); fi >"${FAKE_TREE}/$1/$3"
+    chown -hR 115:119 "${FAKE_TREE}/$1"
 }
 vendor_from() { installed vendor autoload.php .composer-lock.sha256 composer.lock "$@"; }
 modules_from() { installed node_modules .package-lock.json .package-lock.sha256 package-lock.json "$@"; }
@@ -270,17 +277,37 @@ run_gate
 equals '8 node_modules/ present but stamped from another lock: composer:npm installs' "$(installs)" '0:1'
 equals '8 and the install restamps it' "$(cat "${FAKE_TREE}/node_modules/.package-lock.sha256")" "$(cd "${FAKE_TREE}" && sha256sum -- package-lock.json)"
 
-new_case vendor-still-stale
-run_gate FAKE_STALE=vendor
-equals '8 a composer install that leaves vendor/ unmatched fails the gate' "$?" '1'
-equals '8 and says so' "$(grep -c 'vendor/ still does not match composer.lock after composer install' "${FAKE_DIR}/out")" '1'
+new_case vendor-lock-moves
+run_gate FAKE_MOVE=composer
+equals '8 composer.lock moving during composer install is refused' "$(grep -c 'vendor/ still does not match composer.lock after composer install' "${FAKE_DIR}/out")" '1'
 equals '8 before npm ci or compose up' "$(installs):$(up_runs)" '1:0:0'
 
-new_case modules-still-stale
-run_gate FAKE_STALE=node_modules
-equals '8 an npm ci that leaves node_modules/ unmatched fails the gate' "$?" '1'
-equals '8 and says so' "$(grep -c 'node_modules/ still does not match package-lock.json after npm ci' "${FAKE_DIR}/out")" '1'
-equals '8 before compose up' "$(up_runs)" '0'
+new_case modules-lock-moves
+run_gate FAKE_MOVE=npm
+equals '8 package-lock.json moving during npm ci is refused' "$(grep -c 'node_modules/ still does not match package-lock.json after npm ci' "${FAKE_DIR}/out")" '1'
+equals '8 before compose up' "$(installs):$(up_runs)" '1:1:0'
+
+new_case vendor-install-fails
+vendor_from 'stale' && modules_from
+run_gate FAKE_FAIL=composer
+equals '8 a failed composer install over a stamped vendor/ stops the gate' "$(installs):$(up_runs)" '1:0:0'
+equals '8 and leaves no stamp behind' "$([ -e "${FAKE_TREE}/vendor/.composer-lock.sha256" ] && echo kept || echo removed)" 'removed'
+
+ROOT_ONLY="${WORK}/root-only-1615"
+mkdir -m 0700 "${ROOT_ONLY}"
+new_case vendor-stamp-link
+vendor_from && (cd "${FAKE_TREE}" && sha256sum -- composer.lock) >"${ROOT_ONLY}/stamp" && chmod 0600 "${ROOT_ONLY}/stamp"
+ln -sfn "${ROOT_ONLY}/stamp" "${FAKE_TREE}/vendor/.composer-lock.sha256" && chown -h 115:119 "${FAKE_TREE}/vendor/.composer-lock.sha256"
+modules_from
+run_gate
+equals '8 a stamp linked to a root-only file is not read as root: composer:npm installs' "$(installs)" '1:0'
+equals '8 and the root-only file is untouched' "$(cat "${ROOT_ONLY}/stamp")" "$(cd "${FAKE_TREE}" && sha256sum -- composer.lock)"
+
+new_case lock-unreadable
+modules_from && mkdir -p "${FAKE_TREE}/vendor" && : >"${FAKE_TREE}/vendor/autoload.php" && chown -R 115:119 "${FAKE_TREE}/vendor"
+ln -sfn "${ROOT_ONLY}/stamp" "${FAKE_TREE}/composer.lock"
+run_gate
+equals '8 a lock the owner cannot hash never matches a missing stamp: composer installs' "$(installs)" '1:0'
 
 if [ "${fails}" -gt 0 ]; then
     printf '\ne2e-gate-test: %d check(s) failed\n' "${fails}" >&2
