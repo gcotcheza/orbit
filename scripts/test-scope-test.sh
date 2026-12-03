@@ -25,12 +25,21 @@ expect() { # SCOPE PATH... — the scope a diff of those paths must get
     fi
 }
 
-expect docs docs/API.md docs/GO-LIVE.md design/README.md README.md
-expect non-ui scripts/check.sh scripts/check-test.sh scripts/test-scope-test.sh
-expect non-ui scripts/deploy.sh scripts/deploy-test.sh scripts/verify.sh .claude/commands/deploy.md
-expect non-ui docs/DECISIONS.md CLAUDE.md
-expect non-ui scripts/lib/gate/run-capped.sh scripts/tests/npm-audit-allowlist.sh scripts/hooks/pre-commit
-# Each alone: a UI path the declaration ever covers turns one of these red.
+# Each alone, so one path moved to another scope turns its own case red.
+for docs in design/README.md design/screenshots/x.png README.md; do
+    expect docs "$docs"
+done
+for nonui in docs/API.md docs/GO-LIVE.md docs/DECISIONS.md CLAUDE.md .claude/commands/deploy.md \
+    scripts/check.sh scripts/check-test.sh scripts/test-scope-test.sh scripts/deploy.sh scripts/deploy-test.sh \
+    scripts/deploy-lib-test.sh scripts/deploy-mutants.sh scripts/docs-only.sh scripts/verify.sh scripts/verify-test.sh \
+    scripts/worktree.sh scripts/worktree-test.sh scripts/guard-lint.sh scripts/run-capped-test.sh \
+    scripts/lib/gate/run-capped.sh scripts/lib/gate/apk-floors.sh scripts/apk-floors-test.sh \
+    scripts/stock-image-floors.sh scripts/audit-allowlist.txt scripts/lib/npm-audit-allowlist.mjs \
+    scripts/tests/npm-audit-allowlist.sh scripts/hooks/pre-commit scripts/install-hooks.sh; do
+    expect non-ui "$nonui"
+done
+expect docs design/README.md README.md
+expect non-ui docs/E2E.md scripts/check.sh README.md
 for ui in app/Domain/Fare.php resources/js/app.js public/index.php routes/web.php config/app.php \
     database/migrations/x.php tests/Feature/X.php e2e/specs/x.spec.js composer.lock package.json \
     Dockerfile docker-compose.yml docker/nginx/default.conf scripts/e2e.sh scripts/e2e-gate-test.sh \
@@ -40,5 +49,5 @@ done
 expect ui scripts/check.sh resources/js/app.js
 
 printf '%s cases, %s failed\n' "$ran" "$failed"
-[ "$ran" -eq 25 ] || { printf 'test-scope: ran %s cases, expected 25\n' "$ran" >&2; exit 1; }
+[ "$ran" -eq 53 ] || { printf 'test-scope: ran %s cases, expected 53\n' "$ran" >&2; exit 1; }
 [ "$failed" -eq 0 ]
