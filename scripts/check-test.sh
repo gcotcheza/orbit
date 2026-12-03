@@ -85,12 +85,12 @@ esac
 SH
 chmod 755 "${FAKE_DOCKER}" "${FAKE_GIT}"
 
-# new_root <name>: C is the case, R a throwaway root holding a copy of the tree's scripts/, B its PATH.
+# new_root <name>: C is the case, R a throwaway root holding a copy of the tree's scripts/ and .fleet/, B its PATH.
 new_root() {
     C="${WORK}/$1"
     B="${C}/bin"
     mkdir -p "${C}/root" "${B}"
-    cp -a "${TREE}/scripts" "${C}/root/scripts"
+    cp -a "${TREE}/scripts" "${C}/root/scripts" && cp -a "${TREE}/.fleet" "${C}/root/.fleet"
     printf '{}\n' >"${C}/root/composer.json"
     R="$(cd "${C}/root" && pwd -P)"
     ln -s "${FAKE_DOCKER}" "${B}/docker"
