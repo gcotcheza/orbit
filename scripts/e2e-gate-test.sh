@@ -309,6 +309,13 @@ ln -sfn "${ROOT_ONLY}/stamp" "${FAKE_TREE}/composer.lock"
 run_gate
 equals '8 a lock the owner cannot hash never matches a missing stamp: composer installs' "$(installs)" '1:0'
 
+new_case vendor-stamp-endless
+vendor_from && ln -sfn /dev/zero "${FAKE_TREE}/vendor/.composer-lock.sha256" && chown -h 115:119 "${FAKE_TREE}/vendor/.composer-lock.sha256"
+modules_from
+run_gate timeout 30
+equals '8 a stamp with no end is read to its bound and does not match: composer:npm installs' "$(installs)" '1:0'
+equals '8 and the gate reaches compose up' "$(up_runs)" '1'
+
 if [ "${fails}" -gt 0 ]; then
     printf '\ne2e-gate-test: %d check(s) failed\n' "${fails}" >&2
     exit 1
