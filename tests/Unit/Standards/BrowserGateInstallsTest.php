@@ -153,7 +153,7 @@ final class BrowserGateInstallsTest extends TestCase
     private function composerBranch(): string
     {
         return $this->between(
-            '/^if \[ ! -f vendor\/autoload\.php \]; then$(.*?)^fi$/ms',
+            '/^if ! installed_from vendor\/autoload\.php .*?; then$(.*?)^fi$/ms',
             'a composer-install branch'
         );
     }

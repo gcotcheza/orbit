@@ -25,11 +25,25 @@ printf '#!/bin/sh\ncase "$1" in rev-parse) echo %s ;; esac\n' "${FAKE_SHA}" >"${
 printf '#!/bin/bash\ndocker "$@"\n' >"${BIN}/docker"
 chmod 0755 "${BIN}/fake-git" "${BIN}/docker"
 
-# Every docker call is logged; composer install may plant a link (FAKE_PLANT); `up` fails.
+# An install in ROOT leaves its marker and the stamp of the lock it saw, or a wrong one where FAKE_STALE names DIR.
+fake_install() { # ROOT DIR MARKER STAMP LOCK
+    mkdir -p "$1/$2" && : >"$1/$2/$3"
+    if [ "${FAKE_STALE:-}" = "$2" ]; then echo stale; else (cd "$1" && sha256sum -- "$5"); fi >"$1/$2/$4"
+}
+export -f fake_install
+
+# Every docker call is logged; an install stamps (fake_install), composer's may plant a link (FAKE_PLANT); `up` fails.
 docker() {
     printf '%s\n' "$*" >>"${FAKE_DIR}/docker.argv"
+    local arg root='' after_v=''
+    for arg in "$@"; do
+        [ "${after_v}" = -v ] && [ "${arg%:/var/www/html}" != "${arg}" ] && root=${arg%:/var/www/html}
+        after_v=${arg}
+    done
     case " $* " in
+        *' npm ci '*) fake_install "${root}" node_modules .package-lock.json .package-lock.sha256 package-lock.json ;;
         *' composer install '*)
+            fake_install "${root}" vendor autoload.php .composer-lock.sha256 composer.lock
             if [ -n "${FAKE_PLANT:-}" ]; then
                 rm -f -- "${FAKE_TREE}/.env.e2e" "${FAKE_TREE}/.env" \
                     && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env.e2e" && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env"
@@ -227,6 +241,46 @@ run_gate
 equals '7 a dirty root-owned tree is refused' "$(grep -c 'has uncommitted changes' "${FAKE_DIR}/out")" '1'
 equals '7 before docker is asked anything' "$(cat "${FAKE_DIR}/docker.argv" 2>/dev/null | wc -l)" '0'
 equals '7 and no lane is left' "$(ls -A "${LANES}")" ''
+
+# --- 8. each install runs whenever its folder was installed from another lock (card 1615) ----
+installed() { # DIR MARKER STAMP LOCK [stamp text]: FAKE_TREE's DIR as an install from LOCK left it
+    mkdir -p "${FAKE_TREE}/$1" && : >"${FAKE_TREE}/$1/$2"
+    if [ $# -gt 4 ]; then printf '%s\n' "$5"; else (cd "${FAKE_TREE}" && sha256sum -- "$4"); fi >"${FAKE_TREE}/$1/$3"
+}
+vendor_from() { installed vendor autoload.php .composer-lock.sha256 composer.lock "$@"; }
+modules_from() { installed node_modules .package-lock.json .package-lock.sha256 package-lock.json "$@"; }
+installs() { printf '%s:%s' "$(grep -c ' composer install ' "${FAKE_DIR}/docker.argv")" "$(grep -c ' npm ci ' "${FAKE_DIR}/docker.argv")"; }
+up_runs() { grep -c ' up -d --wait' "${FAKE_DIR}/docker.argv"; }
+
+new_case installs-current
+vendor_from && modules_from
+run_gate
+equals '8 both folders stamped from the current locks: composer:npm installs' "$(installs)" '0:0'
+equals '8 and the gate reaches compose up' "$(up_runs)" '1'
+
+new_case vendor-stale
+vendor_from 'stale' && modules_from
+run_gate
+equals '8 vendor/ present but stamped from another lock: composer:npm installs' "$(installs)" '1:0'
+equals '8 and the install restamps it' "$(cat "${FAKE_TREE}/vendor/.composer-lock.sha256")" "$(cd "${FAKE_TREE}" && sha256sum -- composer.lock)"
+
+new_case modules-stale
+vendor_from && modules_from 'stale'
+run_gate
+equals '8 node_modules/ present but stamped from another lock: composer:npm installs' "$(installs)" '0:1'
+equals '8 and the install restamps it' "$(cat "${FAKE_TREE}/node_modules/.package-lock.sha256")" "$(cd "${FAKE_TREE}" && sha256sum -- package-lock.json)"
+
+new_case vendor-still-stale
+run_gate FAKE_STALE=vendor
+equals '8 a composer install that leaves vendor/ unmatched fails the gate' "$?" '1'
+equals '8 and says so' "$(grep -c 'vendor/ still does not match composer.lock after composer install' "${FAKE_DIR}/out")" '1'
+equals '8 before npm ci or compose up' "$(installs):$(up_runs)" '1:0:0'
+
+new_case modules-still-stale
+run_gate FAKE_STALE=node_modules
+equals '8 an npm ci that leaves node_modules/ unmatched fails the gate' "$?" '1'
+equals '8 and says so' "$(grep -c 'node_modules/ still does not match package-lock.json after npm ci' "${FAKE_DIR}/out")" '1'
+equals '8 before compose up' "$(up_runs)" '0'
 
 if [ "${fails}" -gt 0 ]; then
     printf '\ne2e-gate-test: %d check(s) failed\n' "${fails}" >&2

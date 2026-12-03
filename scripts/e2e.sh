@@ -16,8 +16,8 @@
 #
 #   1. generate its env in /run/orbit-e2e if it is not there (fresh APP_KEY, throwaway database
 #      password, a seeded login that exists nowhere else)
-#   2. build the sandbox's own images (`orbit/app:e2e`, `orbit/web:e2e`), and make sure vendor/,
-#      node_modules/ and public/build/ are present
+#   2. build the sandbox's own images (`orbit/app:e2e`, `orbit/web:e2e`), and install vendor/ and
+#      node_modules/ unless each matches its lock, and make sure public/build/ is present
 #   3. `up -d --wait` the orbit-e2e stack on 127.0.0.1:3185
 #   4. migrate, then seed — including the 60-day fake price backfill, so the
 #      charts and the calendar have something to draw
@@ -417,11 +417,15 @@ checkout_is_live() {
 step 'Building the sandbox images'
 "${COMPOSE[@]}" build --pull app web
 
-# Each waits on the marker its installer writes when it FINISHES: an empty
-# vendor/ or node_modules/ satisfies `[ -d ]` and the step then runs on nothing.
-if [ ! -f vendor/autoload.php ]; then
+# Each needs its installer's finished-marker and the lock's hash, stamped inside the folder
+# from before the install: a wiped folder forgets it, a moved lock no longer matches it.
+installed_from() { # MARKER STAMP LOCK
+    [ -f "$1" ] && [ "$(cat -- "$2" 2>/dev/null)" = "$(sha256sum -- "$3")" ]
+}
+
+if ! installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lock; then
     if checkout_is_live; then
-        fail "vendor/ is not installed, and this checkout must not be installed into:
+        fail "vendor/ is missing or does not match composer.lock, and this checkout must not be installed into:
     ${live_reason}.
     A composer install here carries dev dependencies, and package:discover would write
     dev-only providers into the bootstrap/cache the live app boots from — every request
@@ -430,14 +434,18 @@ if [ ! -f vendor/autoload.php ]; then
     fi
     step 'composer install'
     docker run --rm -u "${APP_UID}:${APP_GID}" -v "$ROOT":/var/www/html -w /var/www/html \
-        "$APP_IMAGE" composer install --no-interaction --no-progress
+        "$APP_IMAGE" sh -c 'sum=$(sha256sum composer.lock) && composer install --no-interaction --no-progress && printf "%s\n" "$sum" >vendor/.composer-lock.sha256'
+    installed_from vendor/autoload.php vendor/.composer-lock.sha256 composer.lock \
+        || fail 'vendor/ still does not match composer.lock after composer install: the lock moved during it, or it wrote no stamp'
 fi
 
-if [ ! -f node_modules/.package-lock.json ]; then
+if ! installed_from node_modules/.package-lock.json node_modules/.package-lock.sha256 package-lock.json; then
     step 'npm ci'
     docker run --rm -u "${APP_UID}:${APP_GID}" -e HOME=/tmp -e npm_config_cache=/tmp/.npm \
         -v "$ROOT":/var/www/html -w /var/www/html node:24.22.1-alpine \
-        npm ci --no-audit --fund=false
+        sh -c 'sum=$(sha256sum package-lock.json) && npm ci --no-audit --fund=false && printf "%s\n" "$sum" >node_modules/.package-lock.sha256'
+    installed_from node_modules/.package-lock.json node_modules/.package-lock.sha256 package-lock.json \
+        || fail 'node_modules/ still does not match package-lock.json after npm ci: the lock moved during it, or it wrote no stamp'
 fi
 
 vite_build_reason=''
