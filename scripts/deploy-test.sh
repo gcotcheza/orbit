@@ -114,8 +114,9 @@ wipe_root() {
     rm -rf /srv/deploy-test/orbit
 }
 trap wipe_root EXIT
-trap 'exit 143' TERM
-trap 'exit 130' INT
+# A stop sends TERM up to three times (pkill, then timeout to its child and its group); a later one must not cut the wipe.
+trap 'trap "" TERM INT; exit 143' TERM
+trap 'trap "" TERM INT; exit 130' INT
 
 mkdir -m 0755 /srv/deploy-test/orbit/.template-bin
 install -m 0755 "${FAKES}/deploy/gpg" /srv/deploy-test/orbit/.template-bin/gpg

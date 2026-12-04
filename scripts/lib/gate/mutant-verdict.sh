@@ -59,6 +59,7 @@ mutant_root_absent() { # <literal run root> <its lock file> <when>
 # The harness log dies with the work dir, so a left root's only trace is what this prints.
 mutant_left_root_log() { # <harness log>
     local wipe
+    [ -f "$1" ] || { printf 'its log: missing, %s\n' "$1"; return 0; }
     wipe="$(grep -E '^deploy-test: (removing|REFUSED)' "$1")"
     printf 'its wipe line: %s\n' "${wipe:-none, so wipe_root never printed}"
     printf 'its last 40 lines:\n'

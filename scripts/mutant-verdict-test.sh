@@ -76,6 +76,8 @@ equals 'and its last 40 lines, ending where the run ended' "$(sed -n '3p;$p' <<<
 printf 'ok   a check\n' >"${WORK}/nowipe.log"
 equals 'a run that never wiped says so' "$(mutant_left_root_log "${WORK}/nowipe.log" | head -n 1)" \
     'its wipe line: none, so wipe_root never printed'
+equals 'a missing log says so, not that the wipe never ran' "$(mutant_left_root_log "${WORK}/no-such.log")" \
+    "its log: missing, ${WORK}/no-such.log"
 
 MUT="${SCRIPTS}/deploy-mutants.sh"
 equals 'deploy-mutants.sh checks the literal run root before each mutant' \
