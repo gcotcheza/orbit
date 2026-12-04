@@ -131,7 +131,35 @@ equals 'wipe_root refuses a root that is no longer root'"'"'s alone, naming the 
     "deploy-test: REFUSED: /srv/deploy-test/orbit or its parent is no longer root's alone, so it is left for a person: ${WIPE_HINT}"$'\n''rc=1'
 equals 'and it removes nothing' "$(cat "${T}/argv")" ''
 root_step 0 wipe_root >/dev/null
-equals 'a root that is root'"'"'s alone is removed by its literal path' "$(cat "${T}/argv")" 'rm -rf /srv/deploy-test/orbit'
+equals 'a root that is root'"'"'s alone is removed by its literal path' "$(cat "${T}/argv")" 'rm -rf -- /srv/deploy-test/orbit'
+
+# The caller's wipe on real directories, through a copy of the lib that takes this uid for root's.
+sed 's/= "0 \$2" \]$/= "'"$(id -u)"' $2" ]/' "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh" >"${T}/guards-uid.sh"
+equals 'the uid copy of the lib checks this uid' "$(grep -cF "= \"$(id -u) \$2\" ]" "${T}/guards-uid.sh")" 1
+# shellcheck disable=SC2016 # the fake's own text
+printf '%s\n' 'mkdir -m "$2" "$1/orbit" && mkdir -p "$1/orbit/case/bin" && : >"$1/orbit/case/bin/f"' 'exit "$3"' >"${T}/fake-harness.sh"
+# <parent> <its mode> <the root's mode> <harness rc>: run_mutant's tail, after a harness that only lays a root and exits rc.
+caller_wipe() { (
+    # shellcheck source=/dev/null
+    . "${T}/guards-uid.sh"
+    mkdir -m "$2" "$1"
+    bash -- "${T}/fake-harness.sh" "$1" "$3" "$4" &
+    wait "$!"
+    printf 'harness rc=%s\n' "$?"
+    dt_wipe_left_root "$1" "$1/orbit" "$1/orbit.lock" 2>&1
+    printf 'wipe rc=%s, root there: %s\n' "$?" "$(yes_no dt_present "$1/orbit/case/bin/f")"
+); }
+for rc in 137 124; do
+    equals "a caller's wipe after a harness that exited ${rc} removes the left root" "$(caller_wipe "${T}/w${rc}" 755 700 "${rc}")" \
+        "harness rc=${rc}"$'\n'"deploy-test: removing ${T}/w${rc}/orbit, 4 entries"$'\nwipe rc=0, root there: no'
+done
+refused() { # <parent>: what caller_wipe prints when its wipe refuses
+    printf 'harness rc=137\ndeploy-test: REFUSED: %s/orbit or its parent is no longer root'"'"'s alone, so it is left for a person: count it with `find %s/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says\nwipe rc=1, root there: yes' "$1" "$1"
+}
+equals "a caller's wipe refuses a root whose parent is not root's alone, and leaves it" \
+    "$(caller_wipe "${T}/w775" 775 700 137)" "$(refused "${T}/w775")"
+equals "a caller's wipe refuses a root that is not mode 700, and leaves it" \
+    "$(caller_wipe "${T}/w755" 755 755 137)" "$(refused "${T}/w755")"
 equals 'lay_deny_control refuses a deny-control dir that is not root 0700' "$(root_step 1 lay_deny_control | tail -2)" \
     'deploy-test: REFUSED: /srv/deploy-test/deny-control is not a real directory, root-owned and mode 0700'$'\n''rc=1'
 equals 'and lays no target' "$(grep -c '^install ' "${T}/argv")" 0

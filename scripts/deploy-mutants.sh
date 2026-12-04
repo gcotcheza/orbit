@@ -41,6 +41,8 @@ deploy_lib_ready || exit 1
 . "${SCRIPT_DIR}/lib/gate/run-capped.sh"
 # shellcheck source=scripts/lib/gate/mutant-verdict.sh
 . "${SCRIPT_DIR}/lib/gate/mutant-verdict.sh"
+# shellcheck source=scripts/lib/gate/deploy-test-guards.sh
+. "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
@@ -127,6 +129,8 @@ run_mutant() {
     rc=$?
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
+    # A KILLed harness never runs its own wipe, so this one runs whatever rc it returned.
+    dt_wipe_left_root /srv/deploy-test /srv/deploy-test/orbit /srv/deploy-test/orbit.lock
     mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}$(mutant_run_end "${rc}" "$((SECONDS - started))")" \
         || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }
     if run_capped_timed_out "${rc}" && ! all_red "${log}" "$@"; then
@@ -310,11 +314,14 @@ guards_mutant 'the deny control reads a target run as another code' deploy-test-
 guards_mutant 'the deny control quotes the GREEN refusal again' deploy-test-deny-control.sh \
     's#; no reason, or one saying unreadable, is RED# (Refused: /dev/fd/3 runs a script from fd 3, which this guard does not follow)&#' \
     'the deny control quotes none of the GREEN refusal, so its own output never reads as one'
-guards_mutant 'wipe_root safety condition replaced by true' deploy-test.sh \
-    's/^    if ! dt_dir_is_roots \/srv\/deploy-test 755 || ! dt_dir_is_roots \/srv\/deploy-test\/orbit 700; then$/    if ! true || ! true; then/' \
-    'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
-guards_mutant 'wipe_root refusal loses its recovery hint' deploy-test.sh \
-    's/so it is left for a person: count it with `find \/srv\/deploy-test\/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
+mutant 'the wipe stops checking its parent' lib/gate/deploy-test-guards.sh \
+    's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$2" 700; then/' \
+    'a caller'"'"'s wipe refuses a root whose parent is not root'"'"'s alone, and leaves it'
+mutant 'the wipe stops checking its root' lib/gate/deploy-test-guards.sh \
+    's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$1" 755; then/' \
+    'a caller'"'"'s wipe refuses a root that is not mode 700, and leaves it'
+mutant 'wipe_root refusal loses its recovery hint' lib/gate/deploy-test-guards.sh \
+    's/so it is left for a person: count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
     'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
 guards_mutant 'deny-control dir stat check replaced by true' deploy-test.sh \
     's/^    dt_dir_is_roots \/srv\/deploy-test\/deny-control 700 || refuse/    true || refuse/' \

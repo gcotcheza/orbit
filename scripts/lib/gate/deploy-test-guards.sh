@@ -17,6 +17,22 @@ dt_present() {
     [ -e "$1" ] || [ -L "$1" ]
 }
 
+# parent, root, both literal: removes root only while the parent is root 755 and the root root 700.
+dt_wipe_root() {
+    if ! dt_dir_is_roots "$1" 755 || ! dt_dir_is_roots "$2" 700; then
+        printf 'deploy-test: REFUSED: %s or its parent is no longer root'"'"'s alone, so it is left for a person: count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says\n' "$2" "$2" >&2
+        return 1
+    fi
+    printf 'deploy-test: removing %s, %s entries\n' "$2" "$(/usr/bin/find "$2" | wc -l)"
+    rm -rf -- "${2:?}"
+}
+
+# parent, root, lock, all literal: a caller's wipe after its run returned, under the suite's lock.
+dt_wipe_left_root() {
+    dt_present "$2" || return 0
+    { /usr/bin/flock -w 900 8 && { ! dt_present "$2" || dt_wipe_root "$1" "$2"; }; } 8>>"$3"
+}
+
 # What deploy.sh runs by variable; unset, each falls back to the real program, as root.
 DT_PROGRAM_SEAMS='DEPLOY_GIT DEPLOY_GIT_AS DEPLOY_GH DEPLOY_HEAVY DEPLOY_DOCKER DEPLOY_GPG DEPLOY_CLOCK DEPLOY_MIRROR_GIT'
 

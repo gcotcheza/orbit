@@ -96,6 +96,9 @@ equals 'deploy-mutants.sh checks the literal run root before each mutant' \
 equals 'and after it, quoting the run when its root was left' \
     "$(grep -A1 -xF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}$(mutant_run_end "${rc}" "$((SECONDS - started))")" \' "${MUT}" | tail -n 1)" \
     '        || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }'
+equals 'and once its run returned, with any rc, wipes a left root itself before that check' \
+    "$(grep -cxF '. "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"' "${MUT}"):$(grep -A3 -xF '    wait "${watcher}" 2>/dev/null' "${MUT}" | sed -n '3p;4s/ \/srv.*//p' | paste -sd'|')" \
+    '1:    dt_wipe_left_root /srv/deploy-test /srv/deploy-test/orbit /srv/deploy-test/orbit.lock|    mutant_root_absent'
 equals 'and times each run from just before its launch' \
     "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \

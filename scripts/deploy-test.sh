@@ -107,12 +107,7 @@ if ! dt_dir_is_roots /srv/deploy-test/orbit 700; then
 fi
 wipe_root() {
     trap '' TERM INT
-    if ! dt_dir_is_roots /srv/deploy-test 755 || ! dt_dir_is_roots /srv/deploy-test/orbit 700; then
-        printf 'deploy-test: REFUSED: /srv/deploy-test/orbit or its parent is no longer root'"'"'s alone, so it is left for a person: count it with `find /srv/deploy-test/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says\n' >&2
-        return 1
-    fi
-    printf 'deploy-test: removing /srv/deploy-test/orbit, %s entries\n' "$(/usr/bin/find /srv/deploy-test/orbit | wc -l)"
-    rm -rf /srv/deploy-test/orbit
+    dt_wipe_root /srv/deploy-test /srv/deploy-test/orbit
 }
 trap wipe_root EXIT
 # A stop can send TERM more than once (pkill, then timeout); a later one must not cut the wipe. decision: deploy-test-runs-literal-paths-under-one-root
