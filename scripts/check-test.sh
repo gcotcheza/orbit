@@ -45,6 +45,11 @@ case "$*" in
     'network ls'*) eval "${FAKE_NETWORKS:-:}"; exit $? ;;
     "network rm ${FAKE_NET_STUCK:-@@}") exit 1 ;;
 esac
+# FAKE_NODE_DIR runs each node step's own script there, FAKE_NODE_BIN's npm and node first on PATH.
+if [ -n "${FAKE_NODE_DIR:-}" ] && [[ "$*" == *' --entrypoint sh '* ]]; then
+    cd "${FAKE_NODE_DIR}" && PATH="${FAKE_NODE_BIN}:${PATH}" sh -c "${!#}"
+    exit $?
+fi
 if [ -n "${FAKE_MOUNTS:-}" ] && [ "$1 $2" = 'compose run' ]; then
     for arg in "$@"; do
         case "${arg}" in *:/var/www/html/*) dir=${arg#*:/var/www/html/}; mkdir -p "${dir}"; printf '%s\n' "${dir}" >>"${FAKE_MADE}" ;; esac
@@ -538,6 +543,47 @@ equals '13 an image at every floor passes the wrapper' "${RC}" 0
 contains '13 and says so' "${OUT}" 'stock image floors: 1 image(s), every floored package at or above its floor'
 equals '13 judging the local tag only, never one pulled in its place' "$(cat "${C}/docker.log")" \
     'run --rm --pull never --network none --entrypoint apk orbit/web:ci list -I'
+
+# --- 14. npm ci runs whenever node_modules/ was installed from another lock (card 1615) ------
+node_root() { # <name> <stamped lock>: a node work dir holding package-lock.json, stamped from <stamped lock>
+    t9_root "$1" 0 stdout "${OK_REPORT}"
+    N="${C}/node"
+    mkdir -p "${N}/node_modules" "${N}/scripts/tests" "${C}/nodebin"
+    printf 'exit 0\n' >"${N}/scripts/tests/npm-audit-allowlist.sh"
+    printf '{"v": 2}\n' >"${N}/package-lock.json"
+    : >"${N}/node_modules/.package-lock.json"
+    printf '%s\n' "$2" >"${C}/stamped-lock"
+    printf '%s  package-lock.json\n' "$(sha256sum <"${C}/stamped-lock" | cut -d' ' -f1)" >"${N}/node_modules/.package-lock.sha256"
+    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\n' "${C}/npm.log" >"${C}/nodebin/npm"
+    printf '[ "$1" != ci ] || { rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json; }\n' >>"${C}/nodebin/npm"
+    printf '[ "$1" != ci ] || [ -z "${FAKE_NPM_MOVES_LOCK:-}" ] || echo moved >>package-lock.json\n' >>"${C}/nodebin/npm"
+    printf '#!/bin/sh\nexit 0\n' >"${C}/nodebin/node"
+    chmod 755 "${C}/nodebin/npm" "${C}/nodebin/node"
+}
+npm_cis() { grep -cx 'ci --no-audit --fund=false' "${C}/npm.log" 2>/dev/null; }
+
+node_root npm-current '{"v": 2}'
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+equals '14 node_modules/ stamped from the current lock: the gate passes' "${RC}" 0
+equals '14 with no npm ci' "$(npm_cis)" 0
+contains '14 and every node step still runs' "$(cat "${C}/npm.log")" 'run test:js'
+
+node_root npm-stale '{"v": 1}'
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+equals '14 node_modules/ present but stamped from an older lock: the gate passes' "${RC}" 0
+equals '14 after exactly one npm ci' "$(npm_cis)" 1
+equals '14 which restamps it from the current lock' "$(cat "${N}/node_modules/.package-lock.sha256")" "$(cd "${N}" && sha256sum package-lock.json)"
+
+node_root npm-moved '{"v": 1}'
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin" FAKE_NPM_MOVES_LOCK=1
+refused_red '14 a lock that moves during npm ci' 'check.sh: node_modules/ still does not match package-lock.json after npm ci'
+absent '14 and no node step runs on it' "$(cat "${C}/npm.log")" 'audit --audit-level'
+
+node_root npm-endless '{"v": 2}'
+ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
+equals '14 after exactly one npm ci' "$(npm_cis)" 1
 
 if [ "${fails}" -ne 0 ]; then
     printf '\ncheck-test: %s check(s) failed\n' "${fails}" >&2
