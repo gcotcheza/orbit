@@ -13,7 +13,7 @@
 # root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
 # beside this tree, in its lane, never loose in the shared scratch root.
 #
-# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught; `--slot <n> <dir>` runs it
+# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; `--slot <n> <dir>` runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
 # docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
 # shellcheck disable=SC2016  # every mutation below is sed source, not shell
@@ -28,7 +28,10 @@ if [ "${1-}" = '--slot' ]; then
     fi
     [ -e "$3/$2.rc" ] && exit 1
     bash -- "${SELF}" --worker "$2" >"$3/$2.out" 2>&1
-    printf %s "$?" >"$3/$2.rc"
+    rc=$?
+    printf %s "${rc}" >"$3/$2.rc"
+    # A worker's MUTANT_STOP (lib/gate/mutant-verdict.sh) becomes 255, which tells xargs to start no further worker.
+    [ "${rc}" -eq 3 ] && exit 255
     exit 0
 fi
 # shellcheck source=scripts/lib/gate/deploy-lib.sh
@@ -36,6 +39,8 @@ fi
 deploy_lib_ready || exit 1
 # shellcheck source=scripts/lib/gate/run-capped.sh
 . "${SCRIPT_DIR}/lib/gate/run-capped.sh"
+# shellcheck source=scripts/lib/gate/mutant-verdict.sh
+. "${SCRIPT_DIR}/lib/gate/mutant-verdict.sh"
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
@@ -68,34 +73,11 @@ mutant() {
 # A deploy-test.sh or deny-control mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads it.
 guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
 
-# A check name must end where the harness ends it, or a name another one starts
-# with answers for it. These six are how fail()'s callers end one.
-find_red() {
-    local name=$2 line
-    while IFS= read -r line; do
-        case ${line} in
-            "FAIL ${name}" | "FAIL ${name},"* | "FAIL ${name}:"* | "FAIL ${name} ("* \
-                | "FAIL ${name} — "* | "FAIL ${name} is ["*)
-                printf '%s\n' "${line}"
-                return 0
-                ;;
-        esac
-    done <"$1"
-    return 1
-}
-
-all_red() {
-    local log=$1 expect
-    shift
-    for expect in "$@"; do
-        find_red "${log}" "${expect}" >/dev/null || return 1
-    done
-}
-
 run_mutant() {
-    local name=$1 target=$2 expr=$3 rc dir red expect harness log pid watcher
+    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher
     local -a harness_args=()
     shift 3
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
     dir="${WORK}/${n}"
     mkdir -p "${dir}"
     cp -r "${SCRIPT_DIR}" "${dir}/scripts"
@@ -144,20 +126,18 @@ run_mutant() {
     rc=$?
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
     if run_capped_timed_out "${rc}" && ! all_red "${log}" "$@"; then
         printf 'BROKEN %s: timed out after %ss\n' "${name}" "${HARNESS_TIMEOUT}"
         missed=$((missed + 1))
         return
     fi
-    for expect in "$@"; do
-        red="$(find_red "${log}" "${expect}")"
-        if [ "${rc}" -ne 0 ] && [ -n "${red}" ]; then
-            printf 'red  %s | %s\n' "${name}" "${red%% — *}"
-        else
-            printf 'GREEN %s | [%s] never failed (test rc=%s)\n' "${name}" "${expect}" "${rc}"
-            missed=$((missed + 1))
-        fi
-    done
+    mutant_verdict "${name}" "${log}" "${rc}" "$@"
+    case $? in
+        0) ;;
+        1) missed=$((missed + 1)) ;;
+        *) exit "${MUTANT_STOP}" ;;
+    esac
 }
 
 mutant 'resolve accepts an unmerged PR' lib/deploy/resolve.sh \
@@ -881,6 +861,13 @@ fi
 for ((i = 1; i <= n; i++)); do printf '%s\n' "${i}"; done \
     | xargs -P "${JOBS}" -I{} bash -- "${SELF}" --slot {} "${WORK}"
 xargs_rc=$?
+for ((i = 1; i <= n; i++)); do
+    if [ "$(cat "${WORK}/${i}.rc" 2>/dev/null)" = "${MUTANT_STOP}" ]; then
+        cat "${WORK}/${i}.out"
+        printf 'deploy-mutants: STOPPED at mutation %s of %s, so no later mutant ran and this run proves nothing\n' "${i}" "${n}" >&2
+        exit 1
+    fi
+done
 if [ "${xargs_rc}" -ne 0 ]; then
     printf 'deploy-mutants: a worker could not be run (xargs exited %s)\n' "${xargs_rc}" >&2
     exit 1

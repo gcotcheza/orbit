@@ -314,11 +314,12 @@ step 'Guard diff reads (scripts/guard-lint.sh)'
 # and in no image. docs/DECISIONS.md, the-gate-lints-every-guards-diff-reads
 "$here/scripts/guard-lint.sh"
 
-step 'The deploy lib and this gate (scripts/deploy-lib-test.sh, scripts/check-test.sh)'
+step 'The deploy lib and this gate (scripts/deploy-lib-test.sh, scripts/check-test.sh, scripts/mutant-verdict-test.sh)'
 # Host steps as root, each handed the tree it judges: they read the deploy lib from root's
 # clone and run this script against fakes. docs/DECISIONS.md, deploy-lib-is-not-vendored
 bash -- "$here/scripts/deploy-lib-test.sh" "$here"
 bash -- "$here/scripts/check-test.sh" "$here"
+bash -- "$here/scripts/mutant-verdict-test.sh" "$here"
 
 step 'The deploy script (scripts/deploy-test.sh)'
 bash -- "$here/scripts/deploy-test-guards-test.sh"

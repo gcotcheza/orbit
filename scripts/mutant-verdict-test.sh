@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Guards scripts/lib/gate/mutant-verdict.sh, how deploy-mutants.sh reads a mutant's run, on fakes only.
+#
+#   bash scripts/mutant-verdict-test.sh <tree>
+set -uo pipefail
+
+[ $# -eq 1 ] && [ -d "$1/scripts" ] || { printf 'usage: mutant-verdict-test.sh <tree with a scripts/ directory>\n' >&2; exit 2; }
+SCRIPTS="$(cd -- "$1" && pwd -P)/scripts"
+# shellcheck source=scripts/lib/gate/mutant-verdict.sh
+. "${SCRIPTS}/lib/gate/mutant-verdict.sh"
+WORK="$(mktemp -d)"
+trap 'rm -rf "${WORK:?}"' EXIT
+
+fails=0
+pass() { printf 'ok   %s\n' "$*"; }
+fail() { printf 'FAIL %s\n' "$*" >&2; fails=$((fails + 1)); }
+equals() {
+    if [ "$2" = "$3" ]; then pass "$1 is [$3]"; else fail "$1 is [$2], expected [$3]"; fi
+}
+
+verdict() { # <log text> <rc> <expected check>: prints its rows, then rc=<its status>
+    printf '%s\n' "$1" >"${WORK}/run.log"
+    mutant_verdict 'probe' "${WORK}/run.log" "$2" "$3"
+    printf 'rc=%s\n' "$?"
+}
+
+OUT="$(verdict 'deploy-test: REFUSED: /srv/deploy-test/orbit already exists, so an earlier run left it' 1 'the named check')"
+equals 'a run that exits 1 with no FAIL line stops the harness' "${OUT##*$'\n'}" "rc=${MUTANT_STOP}"
+equals 'and says so first' "${OUT%%:*}" 'STOPPED probe'
+case ${OUT} in *GREEN* | *'red  '*) fail "and it was counted as a row: ${OUT}" ;; *) pass 'and it is counted neither GREEN nor caught' ;; esac
+case ${OUT} in *'already exists'*) pass 'and it quotes the run'"'"'s last lines' ;; *) fail "and it does not quote the run: ${OUT}" ;; esac
+equals 'a run killed by its watcher with no FAIL line stops too' "$(verdict 'ok   a check' 143 'the named check' | tail -n 1)" "rc=${MUTANT_STOP}"
+
+OUT="$(verdict 'FAIL another check — detail' 1 'the named check')"
+equals 'a run whose only FAIL is another check is not caught' "${OUT}" $'GREEN probe | [the named check] never failed (test rc=1)\nrc=1'
+OUT="$(verdict 'FAIL the named check two' 1 'the named check')"
+equals 'nor is one whose FAIL merely starts with the name' "${OUT##*$'\n'}" 'rc=1'
+OUT="$(verdict 'FAIL the named check — detail' 0 'the named check')"
+equals 'nor is a named FAIL from a run that exited 0' "${OUT##*$'\n'}" 'rc=1'
+OUT="$(verdict 'FAIL the named check — detail' 1 'the named check')"
+equals 'a run that FAILs the named check is caught' "${OUT}" $'red  probe | FAIL the named check\nrc=0'
+
+ROOT="${WORK}/deploy-test/orbit"
+LOCK="${WORK}/deploy-test/orbit.lock"
+mkdir -p "${WORK}/deploy-test"
+OUT="$(mutant_root_absent "${ROOT}" "${LOCK}" 'after mutation 7, probe'; printf 'rc=%s' "$?")"
+equals 'no run root left lets the next mutant start' "${OUT}" 'rc=0'
+mkdir -m 0700 "${ROOT}"
+OUT="$(mutant_root_absent "${ROOT}" "${LOCK}" 'after mutation 7, probe'; printf '\nrc=%s' "$?")"
+equals 'a run root a mutant left stops the harness' "${OUT##*$'\n'}" "rc=${MUTANT_STOP}"
+equals 'and names the mutant and the root' "${OUT%% exists*}" "STOPPED after mutation 7, probe: ${ROOT}"
+rmdir "${ROOT}"
+ln -s "${WORK}/nowhere" "${ROOT}"
+equals 'a dangling link at the root stops it too' \
+    "$(mutant_root_absent "${ROOT}" "${LOCK}" x >/dev/null; printf 'rc=%s' "$?")" "rc=${MUTANT_STOP}"
+rm "${ROOT}"
+mkdir -m 0700 "${ROOT}"
+(
+    exec 8>>"${LOCK}"
+    /usr/bin/flock 8
+    : >"${WORK}/held"
+    sleep 1
+    rmdir "${ROOT}"
+) &
+holder=$!
+until [ -e "${WORK}/held" ]; do sleep 0.1; done
+equals 'a root another run holds under the lock, then removes, is waited for, not called left' \
+    "$(mutant_root_absent "${ROOT}" "${LOCK}" x; printf 'rc=%s' "$?")" 'rc=0'
+wait "${holder}"
+
+MUT="${SCRIPTS}/deploy-mutants.sh"
+equals 'deploy-mutants.sh checks the literal run root before and after each mutant' \
+    "$(grep -cE '^    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit\.lock "(before|after) mutation \$\{n\}, \$\{name\}" \|\| exit "\$\{MUTANT_STOP\}"$' "${MUT}")" 2
+equals 'and reads each run through mutant_verdict, stopping on its stop' \
+    "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
+equals 'and a slot turns that stop into the 255 that stops xargs' \
+    "$(grep -cE '^    \[ "\$\{rc\}" -eq '"${MUTANT_STOP}"' \] && exit 255$' "${MUT}")" 1
+printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"%s"\n[ "$1" = 2 ] && exit 255\nexit 0\n' "${WORK}/ran" >"${WORK}/slot"
+printf '1\n2\n3\n' | xargs -P 1 -I{} /bin/sh "${WORK}/slot" {} 2>/dev/null
+equals 'and xargs starts no worker after a 255' "$(paste -sd' ' "${WORK}/ran")" '1 2'
+
+if [ "${fails}" -ne 0 ]; then
+    printf '\nmutant-verdict-test: %s check(s) failed\n' "${fails}" >&2
+    exit 1
+fi
+printf '\nmutant-verdict-test: all checks passed\n'

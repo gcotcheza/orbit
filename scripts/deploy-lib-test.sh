@@ -261,6 +261,7 @@ cp "${SCRIPTS}/deploy-mutants.sh" "${SCRIPTS}/e2e-gate-test.sh" "${LANE_TREE}/sc
 cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${LANE_TREE}/scripts/lib/gate/"
 printf 'DEPLOY_LIB=%s/no-lib\ndeploy_lib_ready() { :; }\n' "${WORK}" >"${LANE_TREE}/scripts/lib/gate/deploy-lib.sh"
 : >"${LANE_TREE}/scripts/lib/gate/run-capped.sh"
+: >"${LANE_TREE}/scripts/lib/gate/mutant-verdict.sh"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "${WORK}/mktemp.argv" >"${WORK}/fake-bin/mktemp"
 chmod 755 "${WORK}/fake-bin/mktemp"
 for harness in deploy-mutants e2e-gate-test; do
