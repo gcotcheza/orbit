@@ -1,0 +1,106 @@
+# MUTANT, never run: docker-compose.e2e.yml (card 1672) with `privileged: true` added to app.
+# scripts/e2e-env-test.sh section 8 must flag it; copied over a lane copy's compose file, its policy row goes red.
+name: orbit-e2e
+
+services:
+  app:
+    build:
+      context: ./docker/app
+      args:
+        APP_UID: '115'
+        APP_GID: '119'
+    image: orbit/app:e2e
+    user: '115:119'
+    privileged: true
+    security_opt: ['no-new-privileges:true']
+    cap_drop: ['ALL']
+    environment:
+      ORBIT_E2E: '${ORBIT_E2E:?docker-compose.e2e.yml needs the e2e env as --env-file — run scripts/e2e.sh instead}'
+    volumes:
+      - './:/var/www/html'
+      - '${E2E_ENV_MOUNT:?docker-compose.e2e.yml needs E2E_ENV_MOUNT — run scripts/e2e.sh instead}:/var/www/html/.env:ro'
+    networks:
+      - orbit-e2e
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  web:
+    build:
+      context: ./docker/web
+    image: orbit/web:e2e
+    user: '115:119'
+    security_opt: ['no-new-privileges:true']
+    cap_drop: ['ALL']
+    read_only: true
+    tmpfs: ['/tmp']
+    ports:
+      - '127.0.0.1:3185:8080'
+    volumes:
+      - './:/var/www/html:ro'
+      - './docker/web/nginx.conf:/etc/nginx/nginx.conf:ro'
+    networks:
+      orbit-e2e:
+        aliases:
+          - 'flights.ghiecode.io'
+    depends_on:
+      - app
+    healthcheck:
+      test:
+        - 'CMD-SHELL'
+        - 'wget -qO- --header="Host: flights.ghiecode.io" http://127.0.0.1:8080/up | grep -q "Application up"'
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+  postgres:
+    image: postgres:18.6-alpine
+    security_opt: ['no-new-privileges:true']
+    environment:
+      POSTGRES_DB: '${DB_DATABASE}'
+      POSTGRES_USER: '${DB_USERNAME}'
+      POSTGRES_PASSWORD: '${DB_PASSWORD}'
+    tmpfs:
+      - '/var/lib/postgresql:size=256m'
+    networks:
+      - orbit-e2e
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U "${DB_USERNAME}" -d "${DB_DATABASE}"']
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:8.10.2-alpine
+    user: '2999:2999'
+    security_opt: ['no-new-privileges:true']
+    environment:
+      REDIS_PASSWORD: '${REDIS_PASSWORD:-}'
+    command:
+      - 'sh'
+      - '-euc'
+      - |
+        if [ -z "$${REDIS_PASSWORD:-}" ] || [ "$${REDIS_PASSWORD}" = 'null' ]; then
+            exec redis-server --save '' --appendonly no
+        fi
+        exec redis-server --save '' --appendonly no --requirepass "$${REDIS_PASSWORD}"
+    networks:
+      - orbit-e2e
+    healthcheck:
+      test:
+        - 'CMD-SHELL'
+        - >-
+          if [ -z "$${REDIS_PASSWORD:-}" ] || [ "$${REDIS_PASSWORD}" = 'null' ];
+          then redis-cli ping;
+          else redis-cli --no-auth-warning -a "$${REDIS_PASSWORD}" ping; fi
+          | grep -q PONG
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+networks:
+  orbit-e2e:
+    driver: bridge

@@ -1,0 +1,11 @@
+# Lane runs of scripts/e2e.sh only: root builds from, and mounts nginx.conf from, its own copies in the
+# lane folder, one level above the uid-115 clone. decision: e2e-runs-a-root-worktree-from-a-uid-115-clone
+services:
+  app:
+    build:
+      context: '../docker/app'
+  web:
+    build:
+      context: '../docker/web'
+    volumes:
+      - '../docker/web/nginx.conf:/etc/nginx/nginx.conf:ro'

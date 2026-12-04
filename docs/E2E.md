@@ -65,7 +65,10 @@ browser.** Not "assert the component mounted". Look at it.
    never the host's (see "The hostname").
 6. **`down -v`** — containers, network and the in-RAM database, gone. `--keep`
    skips this and leaves the app up on 3185 for poking at by hand;
-   `scripts/e2e.sh --down` tears it down afterwards.
+   `scripts/e2e.sh --down` tears it down afterwards. A lane run (root in a
+   root-owned worktree) prints its own line instead,
+   `E2E_LANE_TREE=<lane>/repo bash <lane>/scripts/e2e.sh --down`, so root runs
+   its copy of the scripts, never the uid-115 clone's.
 
 Anything after `--` goes to `playwright test`:
 
@@ -760,8 +763,16 @@ one in what a wait actually proves:
 | `… is a symbolic link; refusing to write through it` | `e2e/`, `e2e/artifacts`, `e2e/baselines` or the env folder in `/run/orbit-e2e` is a link; the script refuses to follow one. Find out who planted it before removing it. |
 | `… is owned by uid N; the browser gate makes its files as uid 115, so it needs a tree uid 115 owns` | a tree some other user owns (a root-owned tree takes the lane path below instead), so 115:119 could not write there. Run the gate from a lane clone handed to orbit when it was made; never point a repair at `/var/www/orbit`. |
 | `… has uncommitted changes; the uid 115 clone would not carry them, so commit first` | run as root in a root-owned worktree, `e2e.sh` runs from a uid-115 clone of HEAD, so only committed work is judged. Commit, then rerun. |
-| `the lane … is left over from an earlier run or in use by a running gate; once no gate uses it, remove it with: rm -rf -- …` | that clone is kept after a failed or `--keep` run (its stack, artifacts and baselines live there), or a gate for the same sha is still running in it (`heavy-work --status`). Read what you need, run `--down` if it was `--keep`, then remove it with the printed line. |
+| `the lane … is left over from an earlier run or in use by a running gate; once no gate uses it, remove it with: rm -rf -- …` | that clone is kept after a failed or `--keep` run (its stack, artifacts and baselines live there), or a gate for the same sha is still running in it (`heavy-work --status`). Read what you need, if it was `--keep` run the `--down` line it printed (`E2E_LANE_TREE=<lane>/repo bash <lane>/scripts/e2e.sh --down`, never the clone's own `scripts/e2e.sh`), then remove it with the printed line. |
+| `… is a lane clone uid 115 owns, so root does not run its scripts; run root's copy:` | `scripts/e2e.sh` was run as root inside a lane's clone, which would run files uid 115 can rewrite. Run the line it prints, which is root's copy in the lane folder. |
+| `… holds a link; refusing to copy it` / `… holds a link; refusing to build from it` | the commit's `scripts/`, or root's copy of a build context in the lane folder, holds a symlink. Commit plain files, or find out what planted it. |
+| `… builds from …` / `… builds with dockerfile …` / `web mounts nginx.conf from …` then `…: refusing to build or mount from anything but root's copies there` | compose's resolved config for a lane builds a service, or mounts nginx.conf, from somewhere other than root's copies in the lane folder, or names a Dockerfile by an absolute or `..` path. Fix `docker-compose.e2e-lane.yml` in the commit. |
 | `the baselines would be written into a throwaway clone; run … from a uid 115 clone instead` | `--update-snapshots` from a root-owned worktree would lose the baselines with the lane; run it from a uid-115 clone. |
+| `…/<path> differs from …/<path>, the copy running here; refusing to judge that tree with other scripts or compose files` | in lane mode root runs its own copy of `scripts/` and reads its own copies of the compose files and build contexts beside the uid-115 clone, and something changed that path in the clone after the copy was made. Find out what did, remove the lane, rerun. |
+| `…/<path> is not a plain file or folder; refusing to copy it` | a compose file or build context root copies for a lane run is a link or missing in the commit. Commit a plain file or folder there. |
+| `…: refusing to run that compose as root` | the lines above it are what root's lane copy of a compose file asks for that `e2e_compose_policy` refuses (privilege, a host namespace, `include`/`extends`/`additional_contexts`, an unpinned build context, an interpolated or out-of-tree mount or build). Remove it from the commit. |
+| `…/docker/<service> is a link, not a folder, or holds a file root does not own; refusing to build from it` | root's copy of a build context in the lane folder was swapped or re-owned after the copy. Find out what did it, remove the lane, rerun. |
+| `… is not a root-owned file in /run/orbit-e2e, or a link is on its way; refusing to mount the e2e env from it` | the env file, its folder, `/run/orbit-e2e` or `/run` is a link or not root's. Find out what did it before removing it. |
 | `… is not a folder only root writes; refusing to keep the e2e env there` | the env folder in `/run/orbit-e2e` was swapped or re-owned during the run. Find out what did it before removing it. |
 | `EACCES … mkdir '/work/e2e/baselines'` | a root-owned file in the checkout. Repair it narrowly, the way the deploy runbook does: `find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' -exec chown orbit:orbit {} +`, then read the count back. |
 | `the e2e env is not mounted at ORBIT_E2E_ENV` | Playwright was run by hand; run `scripts/e2e.sh`, which generates and mounts it. |

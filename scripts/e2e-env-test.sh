@@ -152,7 +152,16 @@ check 'a tree held by another uid is refused' test $? -ne 0
 check 'and the refusal names the owner it needs' grep -qF "so it needs a tree uid ${other_uid} owns" "${CASE}/stderr"
 
 # --- 5. scripts/e2e.sh goes through the library, and refuses before any write -------------
-check 'e2e.sh sources the library' grep -qF '. "${ROOT}/scripts/lib/e2e-env.sh"' "${E2E_SH}"
+check 'e2e.sh sources the library from its own scripts/' grep -qF '. "${SCRIPTS}/lib/e2e-env.sh"' "${E2E_SH}"
+sourced="$(grep -E '^[[:space:]]*(\.|source)[[:space:]]' "${E2E_SH}")"
+check 'e2e.sh sources its three libraries' test "$(printf '%s\n' "${sourced}" | grep -c .)" -ge 3
+check 'and sources nothing from the tree it judges: every source names ${SCRIPTS} or ${DEPLOY_LIB}' \
+    test -z "$(printf '%s\n' "${sourced}" | grep -vE '^[[:space:]]*(\.|source)[[:space:]]+"\$\{(SCRIPTS|DEPLOY_LIB)\}/')"
+check 'a lane run refuses copies that differ from its tree' grep -qxF '    e2e_lane_copy_matches "$CONFIG_DIR" "$ROOT" || exit 1' "${E2E_SH}"
+check "a lane run's compose is e2e_lane_compose's, on root's copies and env file" \
+    grep -qxF '    e2e_lane_compose "$E2E_PROJECT" "$ROOT" "$CONFIG_DIR" "$E2E_ENV_MOUNT"' "${E2E_SH}"
+check "the deployed project's name is read from root's copy" \
+    grep -qF 's/^name:[[:space:]]*//p'\'' "${CONFIG_DIR}/docker-compose.yml"' "${E2E_SH}"
 check 'e2e.sh writes the env only through e2e_env_copy_write' grep -qE '^ +e2e_env_copy_write "\$E2E_ENV_MOUNT" ' "${E2E_SH}"
 check 'e2e.sh makes e2e/ only through e2e_hand_over_dirs' grep -qE '^e2e_hand_over_dirs ' "${E2E_SH}"
 writes_there="$(grep -vE '^ *#' "${E2E_SH}" \
@@ -173,6 +182,208 @@ check 'the browser reads the copy, mounted read-only outside the tree' \
     grep -qF -- '-v "${E2E_ENV_MOUNT}":/run/orbit-e2e.env:ro' "${E2E_SH}"
 check 'and nothing in e2e.sh reads or writes .env.e2e' \
     test -z "$(grep -vE '^ *#' "${E2E_SH}" | grep -F '.env.e2e')"
+
+# --- 6. the lane rerun runs root's copy of scripts/, never a file in the tree it hands over (card 1672)
+# git, cp, chown and the child bash are fakes that log; the run is nobody's, so a missed fake chowns nothing.
+LANE="${WORK}/lane" LANE_LOG="${WORK}/lane/log"
+mkdir -p "${LANE}/bin" "${LANE}/lanes"
+real_cp="$(command -v cp)" || exit 1
+printf '%s\n' '#!/bin/sh' '[ "$1" = clone ] && { mkdir -p "$6/scripts/lib" "$6/docker/app" "$6/docker/web" && echo child >"$6/scripts/e2e.sh"' \
+    'for f in docker-compose.yml docker-compose.e2e.yml docker-compose.e2e-lane.yml docker/app/Dockerfile docker/web/Dockerfile; do echo "$f" >"$6/$f"; done; exit; }' \
+    'case "$3:$4" in rev-parse:HEAD) echo 0123abcd0123abcd ;; "rev-parse:HEAD^{tree}") echo tree ;; esac' >"${LANE}/bin/git"
+printf '#!/bin/sh\necho "cp $*" >>%s\nexec %s "$@"\n' "${LANE_LOG}" "${real_cp}" >"${LANE}/bin/cp"
+printf '#!/bin/sh\necho "chown $*" >>%s\n' "${LANE_LOG}" >"${LANE}/bin/chown"
+printf '#!/bin/sh\necho "bash $2 tree=${E2E_LANE_TREE:-}" >>%s\n' "${LANE_LOG}" >"${LANE}/bin/bash"
+chmod 755 "${LANE}/bin/git" "${LANE}/bin/cp" "${LANE}/bin/chown" "${LANE}/bin/bash"
+chown -R "${OWNER_UID}:${OWNER_GID}" "${LANE}/lanes"
+: >"${LANE_LOG}" && chown "${OWNER_UID}:${OWNER_GID}" "${LANE_LOG}"
+setpriv --reuid="${OWNER_UID}" --regid="${OWNER_GID}" --clear-groups env PATH="${LANE}/bin:${PATH}" \
+    /bin/bash -c '. "$1" && e2e_lane_rerun /src/tree "$2" "$3" "$3" --x' _ "${E2E_ENV_LIB}" "${LANE}/lanes" "${OWNER_UID}" \
+    >"${LANE}/out" 2>&1
+check 'the lane rerun returns the child rc' test $? -eq 0
+handed="$(sed -n 's/^chown -R [0-9:]* -- //p' "${LANE_LOG}")"
+child="$(sed -n 's/^bash \([^ ]*\) tree=.*/\1/p' "${LANE_LOG}")"
+check 'it hands one clone to the uid and runs one child' test -n "${handed}" -a -n "${child}"
+check "and the child root runs lies outside the tree it hands over" test "${child#"${handed}"/}" = "${child}"
+check 'and is a copy made before the hand-over, from the root-owned clone' \
+    test "$(grep -oE '^(cp|chown)' "${LANE_LOG}" | uniq | tr '\n' ' ')" = 'cp chown '
+check 'the child judges the handed-over tree' grep -qxF "bash ${child} tree=${handed}" "${LANE_LOG}"
+for f in docker-compose.yml docker-compose.e2e.yml docker-compose.e2e-lane.yml docker/app docker/web; do
+    check "root copies ${f} beside the tree it hands over" grep -qxF "cp -R -P -- ${handed}/${f} ${handed%/repo}/${f}" "${LANE_LOG}"
+done
+
+CPY="${WORK}/copy-src"
+mkdir -p "${CPY}/scripts/lib" "${CPY}/docker/app" "${CPY}/docker/web" "${WORK}/copy-dst" "${WORK}/copy-dst2"
+for f in "${E2E_LANE_FILES[@]}" docker/app/Dockerfile docker/web/Dockerfile docker/app/.dockerignore; do echo "$f" >"${CPY}/${f}"; done
+e2e_lane_copy "${CPY}" "${WORK}/copy-dst"
+check 'e2e_lane_copy copies scripts/, the lane files and the build contexts' \
+    test $? -eq 0 -a -d "${WORK}/copy-dst/scripts/lib" -a -f "${WORK}/copy-dst/docker/web/Dockerfile"
+check "and the build context's .dockerignore comes from the copy" cmp -s "${CPY}/docker/app/.dockerignore" "${WORK}/copy-dst/docker/app/.dockerignore"
+e2e_lane_copy_matches "${WORK}/copy-dst" "${CPY}"
+check 'copies equal to their tree are accepted' test $? -eq 0
+e2e_lane_config_ok "${WORK}/copy-dst" 2>"${WORK}/copy-err"
+check "root's own build contexts are accepted" test $? -eq 0
+
+# Each build-context refusal on its own copy: a file the uid owns, and a context that is a link.
+cp -R -P -- "${WORK}/copy-dst" "${WORK}/ctx-owned" && chown "${OWNER_UID}" "${WORK}/ctx-owned/docker/web/Dockerfile"
+e2e_lane_config_ok "${WORK}/ctx-owned" 2>"${WORK}/copy-err"
+check 'a build context holding a file root does not own is refused' test $? -ne 0
+check 'and the refusal names that context' grep -qF "${WORK}/ctx-owned/docker/web is a link, not a folder, or holds a file root does not own" "${WORK}/copy-err"
+cp -R -P -- "${WORK}/copy-dst" "${WORK}/ctx-link" && mv -- "${WORK}/ctx-link/docker/app" "${WORK}/ctx-app" \
+    && ln -s -- "${WORK}/ctx-app" "${WORK}/ctx-link/docker/app"
+e2e_lane_config_ok "${WORK}/ctx-link" 2>"${WORK}/copy-err"
+check 'a build context that is a link is refused' test $? -ne 0
+check 'and the refusal names that context' grep -qF "${WORK}/ctx-link/docker/app is a link, not a folder, or holds a file root does not own" "${WORK}/copy-err"
+check 'e2e.sh refuses a lane whose compose or build contexts fail that check' \
+    grep -qxF '    e2e_lane_config_ok "$CONFIG_DIR" || exit 1' "${E2E_SH}"
+
+echo moved >>"${CPY}/docker/app/Dockerfile"
+e2e_lane_copy_matches "${WORK}/copy-dst" "${CPY}" 2>"${WORK}/copy-err"
+check 'a tree whose Dockerfile changed after the copy is refused' test $? -ne 0
+check 'and the refusal names its build context' grep -qF "${CPY}/docker/app differs from" "${WORK}/copy-err"
+rm -rf -- "${CPY}/docker/app" && ln -s /etc "${CPY}/docker/app"
+e2e_lane_copy "${CPY}" "${WORK}/copy-dst2" 2>"${WORK}/copy-err"
+check 'a linked build context is refused, not copied' test $? -ne 0 -a ! -e "${WORK}/copy-dst2/docker/app"
+# A link anywhere under scripts/, and one inside a build context root already copied.
+mkdir -p "${WORK}/scripts-link/scripts/lib" "${WORK}/copy-dst3" && ln -s /etc/passwd "${WORK}/scripts-link/scripts/lib/planted"
+e2e_lane_copy "${WORK}/scripts-link" "${WORK}/copy-dst3" 2>"${WORK}/copy-err"
+check 'a link under scripts/ is refused, and scripts/ not copied' test $? -ne 0 -a ! -e "${WORK}/copy-dst3/scripts"
+check 'and the refusal names scripts/' grep -qF "${WORK}/scripts-link/scripts holds a link; refusing to copy it" "${WORK}/copy-err"
+cp -R -P -- "${WORK}/copy-dst" "${WORK}/ctx-inner" && ln -s /etc/passwd "${WORK}/ctx-inner/docker/web/planted"
+e2e_lane_config_ok "${WORK}/ctx-inner" 2>"${WORK}/copy-err"
+check 'a link inside a build context is refused' test $? -ne 0
+check 'and the refusal names that context' grep -qF "${WORK}/ctx-inner/docker/web holds a link; refusing to build from it" "${WORK}/copy-err"
+
+# --- 7. a lane's compose reads root's copies and env file, no inherited COMPOSE_* and never the clone's .env (card 1672)
+CMP="${WORK}/compose"
+mkdir -p "${CMP}/bin" "${CMP}/tree" "${CMP}/copy"
+printf '%s\n' 'COMPOSE_FILE=/x' 'ORBIT_E2E=${PLANTED_1672:-from-the-clone}' >"${CMP}/tree/.env"
+printf 'ORBIT_E2E=1\n' >"${CMP}/root.env"
+printf '%s\n' '#!/bin/sh' 'printf "%s\n" "$@" >"$FAKE_OUT/argv"' 'env >"$FAKE_OUT/env"' >"${CMP}/bin/docker"
+chmod 755 "${CMP}/bin/docker"
+env COMPOSE_FILE=/x COMPOSE_ENV_FILES="${CMP}/tree/.env" COMPOSE_PROJECT_NAME=orbit FAKE_OUT="${CMP}" PATH="${CMP}/bin:${PATH}" \
+    bash -c '. "$1" && e2e_lane_compose orbit-e2e "$2" "$3" "$4" && "${E2E_COMPOSE[@]}" up' \
+    _ "${E2E_ENV_LIB}" "${CMP}/tree" "${CMP}/copy" "${CMP}/root.env" >"${CMP}/out" 2>&1
+check 'a lane compose call runs' test $? -eq 0
+argv_after() { grep -A1 -xF -- "$1" "${CMP}/argv" | sed -n 2p; }
+check "it names root's env file with --env-file" test "$(argv_after --env-file)" = "${CMP}/root.env"
+check 'and only that one' test "$(grep -cxF -- --env-file "${CMP}/argv")" = 1
+check 'the clone is only its project directory' test "$(argv_after --project-directory)" = "${CMP}/tree"
+check "every -f is root's copy" test "$(grep -A1 -xF -- -f "${CMP}/argv" | grep -vxF -e -f -e -- | tr '\n' ' ')" \
+    = "${CMP}/copy/docker-compose.e2e.yml ${CMP}/copy/docker-compose.e2e-lane.yml "
+check 'no inherited COMPOSE_ variable reaches compose' test -z "$(grep -E '^COMPOSE_' "${CMP}/env")"
+check "nothing points compose at the clone's .env" test -z "$(grep -hF "${CMP}/tree/.env" "${CMP}/argv" "${CMP}/env")"
+
+# --- 8. root's lane compose files, as text: no privilege, host namespace, include, or interpolated or out-of-tree mount or build
+# Only ever on root's copies: e2e.sh runs it on its lane folder, this case on a copy made the same way.
+POLICY="${WORK}/policy"
+mkdir -p "${POLICY}"
+e2e_lane_copy "$(cd "${SCRIPT_DIR}/.." && pwd)" "${POLICY}"
+check "the lane's root copy is made from this tree" test $? -eq 0
+check "root's lane compose files ask for no privilege, host namespace, include, or interpolated or out-of-tree mount or build" \
+    test -z "$(e2e_compose_policy "${POLICY}/docker-compose.e2e.yml" "${POLICY}/docker-compose.e2e-lane.yml" | tee "${WORK}/policy.out")"
+[ -s "${WORK}/policy.out" ] && cat -- "${WORK}/policy.out" >&2
+check 'and that policy flags the saved privileged mutant' \
+    test -n "$(e2e_compose_policy "${SCRIPT_DIR}/tests/fixtures/e2e-compose/privileged.yml" | grep -F 'privilege or include')"
+check "the env mount it allows is the one line docker-compose.e2e.yml carries" \
+    grep -qxF "      - '${E2E_ENV_MOUNT_LINE}'" "${POLICY}/docker-compose.e2e.yml"
+printf '%s\n' 'services:' '  app:' '    volumes:' "      - '\${E2E_ENV_MOUNT:?x}:/var/www/html/.env:rw'" \
+    '    build:' '      additional_contexts:' '        up: ..' >"${WORK}/policy-bad.yml"
+check 'any other E2E_ENV_MOUNT volume is flagged' \
+    test -n "$(e2e_compose_policy "${WORK}/policy-bad.yml" | grep -F 'interpolated volume')"
+check 'and so is additional_contexts' \
+    test -n "$(e2e_compose_policy "${WORK}/policy-bad.yml" | grep -F 'additional_contexts')"
+check 'no compose call in scripts/ reads a fixture as a compose file' \
+    test -z "$(grep -rnE 'docker[[:space:]]+compose|COMPOSE\[@\]|E2E_[C]OMPOSE' "${SCRIPT_DIR}" --include='*.sh' | grep -F 'fixtures/')"
+check "the nginx.conf bind it allows is the one line docker-compose.e2e-lane.yml carries" \
+    grep -qxF "      - '${E2E_NGINX_MOUNT_LINE}'" "${POLICY}/docker-compose.e2e-lane.yml"
+printf '%s\n' 'services:' '  web:' '    build:' "      context: '../docker/web'" '    volumes:' "      - '${E2E_NGINX_MOUNT_LINE}'" \
+    >"${WORK}/policy-nginx.yml"
+check 'policy: the pinned nginx.conf bind passes' test -z "$(e2e_compose_policy "${WORK}/policy-nginx.yml")"
+printf '%s\n' 'services:' '  web:' '    volumes:' "      - '../docker/web/other.conf:/etc/nginx/nginx.conf:ro'" \
+    '      - ../docker/web/nginx.conf:/etc/nginx/nginx.conf:rw' >"${WORK}/policy-dotdot.yml"
+check 'policy: any other .. bind is flagged, each one' \
+    test "$(e2e_compose_policy "${WORK}/policy-dotdot.yml" | grep -cF 'bind outside the tree')" = 2
+printf '%s\n' 'services:' '  app:' '    build:' '      context: ../elsewhere' >"${WORK}/policy-context.yml"
+check 'policy: a build context outside the pinned set is flagged' \
+    test -n "$(e2e_compose_policy "${WORK}/policy-context.yml" | grep -F 'build context not pinned')"
+printf '%s\n' 'services:' '  app:' '    build: ./x' >"${WORK}/policy-short.yml"
+check 'policy: a short-form build path is flagged' \
+    test -n "$(e2e_compose_policy "${WORK}/policy-short.yml" | grep -F 'build context not pinned')"
+
+# --- 9. the env compose mounts is a root-owned file in the pinned folder, and no link is on its way (card 1672)
+MNT="${WORK}/mnt/root"
+mkdir -p "${MNT}/orbit-e2e" && printf 'ORBIT_E2E=1\n' >"${MNT}/orbit-e2e/e2e.env"
+e2e_env_mount_ok "${MNT}" "${MNT}/orbit-e2e/e2e.env"
+check "root's env file in the pinned folder is accepted" test $? -eq 0
+e2e_env_mount_ok "${MNT}" / 2>/dev/null
+check 'a mount outside the pinned folder is refused' test $? -ne 0
+e2e_env_mount_ok "${MNT}" "${MNT}/orbit-e2e/../orbit-e2e/e2e.env" 2>/dev/null
+check 'and so is one that climbs out with ..' test $? -ne 0
+mkdir -p "${MNT}/orbit-e2e/x" && printf 'ORBIT_E2E=1\n' >"${MNT}/orbit-e2e/x/e2e.env"
+e2e_env_mount_ok "${MNT}" "${MNT}/orbit-e2e/x/e2e.env" 2>/dev/null
+check 'and so is a root-owned one a folder deeper than the pinned one' test $? -ne 0
+mv -- "${MNT}/orbit-e2e/e2e.env" "${WORK}/mnt/real.env" && ln -s -- "${WORK}/mnt/real.env" "${MNT}/orbit-e2e/e2e.env"
+e2e_env_mount_ok "${MNT}" "${MNT}/orbit-e2e/e2e.env" 2>"${WORK}/mnt.err"
+check 'an env file that is a link is refused' test $? -ne 0
+check 'and the refusal names it' grep -qF "${MNT}/orbit-e2e/e2e.env is not a root-owned file in ${MNT}" "${WORK}/mnt.err"
+rm -f -- "${MNT}/orbit-e2e/e2e.env" && mv -- "${WORK}/mnt/real.env" "${MNT}/orbit-e2e/e2e.env" \
+    && chown "${OWNER_UID}" "${MNT}/orbit-e2e"
+e2e_env_mount_ok "${MNT}" "${MNT}/orbit-e2e/e2e.env" 2>/dev/null
+check 'an env folder root does not own is refused' test $? -ne 0
+check 'e2e.sh checks the mount before compose reads it, in a run and in --down' \
+    test "$(grep -cxE ' *e2e_env_mount_ok "\$E2E_ENV_ROOT" "\$E2E_ENV_MOUNT" \|\| exit 1' "${E2E_SH}")" = 2
+check 'and drops any E2E_ENV_MOUNT it inherits' grep -qx 'unset E2E_ENV_MOUNT' "${E2E_SH}"
+
+# --- 10. compose's resolved lane config builds only app and web, from root's copies, and mounts root's nginx.conf (card 1672)
+# A missing jq fails here rather than skipping: without it every lane run refuses to build.
+check 'jq is installed, so a lane run can read the resolved config' test -n "$(command -v jq)"
+RES="${WORK}/resolved" RC="${WORK}/resolved/lane"
+mkdir -p "${RES}"
+resolved_json() { # APP_CONTEXT APP_DOCKERFILE WEB_CONTEXT NGINX_SOURCE POSTGRES_EXTRA
+    printf '{"services":{"app":{"build":{"context":"%s","dockerfile":"%s"}},"web":{"build":{"context":"%s","dockerfile":"Dockerfile"},"volumes":[{"type":"bind","source":"%s","target":"/etc/nginx/nginx.conf","read_only":true}]},"postgres":{"image":"postgres:16"%s}}}\n' "$@"
+}
+resolved_json "${RC}/docker/app" Dockerfile "${RC}/docker/web" "${RC}/docker/web/nginx.conf" '' >"${RES}/good.json"
+resolved_json "${RC}/repo/docker/app" Dockerfile "${RC}/docker/web" "${RC}/docker/web/nginx.conf" '' >"${RES}/clone-context.json"
+resolved_json "${RC}/docker/app" Dockerfile "${RC}/docker/web" "${RC}/repo/docker/web/nginx.conf" '' >"${RES}/clone-nginx.json"
+resolved_json "${RC}/docker/app" Dockerfile "${RC}/docker/web" "${RC}/docker/web/nginx.conf" ',"build":{"context":"/x"}' >"${RES}/extra.json"
+resolved_json "${RC}/docker/app" /etc/Dockerfile "${RC}/docker/web" "${RC}/docker/web/nginx.conf" '' >"${RES}/dockerfile-abs.json"
+resolved_json "${RC}/docker/app" ../../repo/Dockerfile "${RC}/docker/web" "${RC}/docker/web/nginx.conf" '' >"${RES}/dockerfile-up.json"
+: >"${RES}/empty.json"
+e2e_lane_resolved_ok "${RC}" <"${RES}/good.json" 2>"${RES}/err"
+check "resolved: root's contexts, Dockerfile and nginx.conf are accepted" test $? -eq 0
+resolved_refused() { # LABEL JSON STDERR_TEXT
+    e2e_lane_resolved_ok "${RC}" <"${RES}/$2" 2>"${RES}/err"
+    check "resolved: $1 is refused" test $? -ne 0
+    check "resolved: and the refusal for $1 says why" grep -qF "$3" "${RES}/err"
+}
+resolved_refused 'an app context in the clone' clone-context.json "app builds from ${RC}/repo/docker/app"
+resolved_refused "web's nginx.conf bound from the clone" clone-nginx.json "web mounts nginx.conf from ${RC}/repo/docker/web/nginx.conf"
+resolved_refused 'an extra built service' extra.json 'postgres builds from /x'
+resolved_refused 'an absolute Dockerfile' dockerfile-abs.json 'app builds with dockerfile /etc/Dockerfile'
+resolved_refused 'a Dockerfile path with ..' dockerfile-up.json 'app builds with dockerfile ../../repo/Dockerfile'
+resolved_refused 'empty stdin' empty.json "jq could not read the resolved compose config for ${RC}"
+check 'e2e.sh pipes the resolved config through it before the build' \
+    grep -qxF '[ -z "${E2E_LANE_TREE:-}" ] || "${COMPOSE[@]}" config --format json | e2e_lane_resolved_ok "$CONFIG_DIR" || exit 1' "${E2E_SH}"
+
+# --- 11. a lane's --down line runs root's copy, and root refuses to run a lane clone's own scripts (card 1672)
+check 'e2e_lane_line prints the line that runs root'"'"'s copy on the clone' \
+    test "$(e2e_lane_line /srv/worker-scratch/t-e2e-1/repo /srv/worker-scratch/t-e2e-1/scripts --down)" \
+    = 'E2E_LANE_TREE=/srv/worker-scratch/t-e2e-1/repo bash /srv/worker-scratch/t-e2e-1/scripts/e2e.sh --down'
+check 'and quotes each path for the shell' \
+    test "$(e2e_lane_line '/a b/repo' '/a b/scripts' --down)" = 'E2E_LANE_TREE=/a\ b/repo bash /a\ b/scripts/e2e.sh --down'
+LR="${WORK}/lane-root"
+e2e_lane_not_direct "${LR}/x-e2e-1/repo" "${LR}" --down 2>"${WORK}/not-direct.err"
+check 'not-direct: a root run in a lane clone is refused' test $? -ne 0
+check "and the refusal prints root's copy's line" \
+    grep -qF "E2E_LANE_TREE=${LR}/x-e2e-1/repo bash ${LR}/x-e2e-1/scripts/e2e.sh --down" "${WORK}/not-direct.err"
+e2e_lane_not_direct "${LR}/x-ci-1/repo" "${LR}" --down 2>"${WORK}/not-direct.err"
+check 'a tree that is not a lane clone is allowed' test $? -eq 0
+check 'e2e.sh refuses a root run in a lane clone before the ledger names HEAD' \
+    grep -qxF '[ -n "${E2E_LANE_TREE:-}" ] || [ "$(id -u)" -ne 0 ] || e2e_lane_not_direct "$ROOT" "$E2E_LANE_ROOT" "$@" || exit 1' "${E2E_SH}"
+check "e2e.sh's lane --down line comes from e2e_lane_line" \
+    grep -qxF '    DOWN_LINE="$(e2e_lane_line "$ROOT" "$SCRIPTS" --down)"' "${E2E_SH}"
+check 'and the --keep note prints it' grep -qxF '        note "tear it down with: ${DOWN_LINE}"' "${E2E_SH}"
 
 if [ "$fails" -gt 0 ]; then
     printf '\n%d check(s) failed\n' "$fails" >&2
