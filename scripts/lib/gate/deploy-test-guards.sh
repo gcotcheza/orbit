@@ -12,13 +12,21 @@ dt_not_roots_alone() {
     /usr/bin/find "$@" \( ! -user 0 -o -perm /022 \) -print -quit 2>&1
 }
 
+# path: a dangling link counts as there.
+dt_present() {
+    [ -e "$1" ] || [ -L "$1" ]
+}
+
 # What deploy.sh runs by variable; unset, each falls back to the real program, as root.
 DT_PROGRAM_SEAMS='DEPLOY_GIT DEPLOY_GIT_AS DEPLOY_GH DEPLOY_HEAVY DEPLOY_DOCKER DEPLOY_GPG DEPLOY_CLOCK DEPLOY_MIRROR_GIT'
 
-# prints each seam that is unset, or whose program word is not an absolute path in a dir root alone can write.
+# [seam...]: prints each seam (DT_PROGRAM_SEAMS if none) that is unset, or whose program word is not an
+# absolute path in a dir root alone can write, or names a file another uid owns or can write.
 dt_program_seams() {
     local seam prog dir
-    for seam in ${DT_PROGRAM_SEAMS}; do
+    # shellcheck disable=SC2086 # the list is words
+    [ $# -gt 0 ] || set -- ${DT_PROGRAM_SEAMS}
+    for seam in "$@"; do
         prog="${!seam:-}"
         prog="${prog%% *}"
         case "${prog}" in
@@ -30,6 +38,9 @@ dt_program_seams() {
         if [ -L "${dir:-/}" ] || [ ! -d "${dir:-/}" ] \
             || [ -n "$(/usr/bin/find "${dir:-/}" -maxdepth 0 \( ! -user 0 -o -perm /022 \) -print 2>&1)" ]; then
             printf '%s runs %s, in a dir that is not root'"'"'s alone\n' "${seam}" "${prog}"
+        fi
+        if dt_present "${prog}" && [ -n "$(dt_not_roots_alone "${prog}")" ]; then
+            printf '%s runs %s, a file that is not root'"'"'s alone\n' "${seam}" "${prog}"
         fi
     done
 }

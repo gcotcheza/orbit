@@ -32,6 +32,10 @@ equals 'a root-owned file writable by root alone is not named' "$(dt_not_roots_a
 equals 'a file another uid owns is named' "$(dt_not_roots_alone /bin/bash "${T}/other-file")" "${T}/other-file"
 equals 'a world-writable root directory is named' "$(dt_not_roots_alone /tmp)" '/tmp'
 
+ln -s "${T}/nowhere" "${T}/dangling"
+equals 'a dangling link is present' "$(yes_no dt_present "${T}/dangling")" yes
+equals 'a missing path is not' "$(yes_no dt_present "${T}/nowhere")" no
+
 printf '%s\n' 'fixture alpha' \
     'OUT="$(deploy_env; PATH=/srv/deploy-test/orbit/alpha/bin:/usr/bin \' \
     '    /bin/bash /srv/deploy-test/orbit/alpha/scripts/deploy.sh 2>&1)"' \
@@ -43,7 +47,7 @@ equals 'a case the list does not name is named' "$(dt_case_list "${T}/suite" "${
 
 seams_with() { (for kv in "$@"; do export "${kv?}"; done; dt_program_seams); }
 SAFE=(DEPLOY_GIT='/usr/bin/git -C /x' DEPLOY_GIT_AS=/usr/bin/a DEPLOY_GH=/usr/bin/a DEPLOY_HEAVY=/usr/bin/a
-    DEPLOY_DOCKER=/usr/bin/a DEPLOY_GPG=/usr/bin/a DEPLOY_CLOCK=/usr/bin/a DEPLOY_MIRROR_GIT=/usr/bin/a)
+    DEPLOY_DOCKER=/usr/bin/a DEPLOY_GPG=/usr/bin/a DEPLOY_CLOCK=/usr/bin/a DEPLOY_MIRROR_GIT=/usr/bin/flock)
 equals 'seams in a root dir no one else can write are not named' "$(seams_with "${SAFE[@]}")" ''
 equals 'an unset seam is named' "$(seams_with "${SAFE[@]:1}")" 'DEPLOY_GIT is unset'
 equals 'a seam run by bare name is named' "$(seams_with "${SAFE[@]}" 'DEPLOY_GIT=git -C /x')" \
@@ -52,6 +56,11 @@ equals 'a seam in a dir others can write is named' "$(seams_with "${SAFE[@]}" DE
     "DEPLOY_GH runs /tmp/gh, in a dir that is not root's alone"
 equals 'a seam in a dir another uid owns is named' "$(seams_with "${SAFE[@]}" "DEPLOY_DOCKER=${T}/other/docker")" \
     "DEPLOY_DOCKER runs ${T}/other/docker, in a dir that is not root's alone"
+equals 'a seam whose program file another uid owns is named' \
+    "$(seams_with "${SAFE[@]}" "DEPLOY_GPG=${T}/other-file" | grep -F 'a file')" \
+    "DEPLOY_GPG runs ${T}/other-file, a file that is not root's alone"
+equals 'a seam the caller names is checked, and only it' "$(GATE_LEDGER_GIT='git -C /x' dt_program_seams GATE_LEDGER_GIT)" \
+    'GATE_LEDGER_GIT runs git, not an absolute path'
 
 sed -n '/^deploy_env() {$/,/^}$/p' "${SCRIPT_DIR}/deploy-test.sh" >"${T}/deploy-env.sh"
 equals 'deploy_env as deploy-test.sh writes it leaves no program seam unsafe' "$(
@@ -73,18 +82,44 @@ equals 'deploy_env closes the lock fd before deploy.sh inherits it' "$(
 equals 'every runuser child of deploy-test.sh closes the lock fd' \
     "$(grep -n 'runuser ' "${SCRIPT_DIR}/deploy-test.sh" | grep -vF '9>&-')" ''
 
+# shellcheck disable=SC2034 # ROOT and CASE are read by the line eval runs
+equals 'the ledger writer'"'"'s GATE_LEDGER_GIT, as deploy-test.sh sets it, passes the seam check' "$(
+    ROOT=/x
+    eval "$(grep -xE 'GATE_LEDGER_GIT="[^"]*"' "${SCRIPT_DIR}/deploy-test.sh")"
+    dt_program_seams GATE_LEDGER_GIT && echo end
+)" end
+# shellcheck disable=SC2034
+equals 'the classifier case'"'"'s DOCS_ONLY_GIT, as deploy-test.sh sets it, passes the seam check' "$(
+    CASE=/x
+    eval "$(grep -xE 'DOCS_ONLY_GIT="[^"]*"' "${SCRIPT_DIR}/deploy-test.sh")"
+    dt_program_seams DOCS_ONLY_GIT && echo end
+)" end
+equals 'deploy-test.sh checks the case and GATE_LEDGER_GIT before it sources ledger.sh' \
+    "$(sed -n '/^fixture ledger-writer$/,/^\. \/srv\/deploy-test\/orbit\/ledger-writer\/scripts\/lib\/deploy\/ledger\.sh$/p' \
+        "${SCRIPT_DIR}/deploy-test.sh" | grep -xE 'deploy_ready|seams_ready GATE_LEDGER_GIT|\. /srv/.*')" \
+    $'deploy_ready\nseams_ready GATE_LEDGER_GIT\n. /srv/deploy-test/orbit/ledger-writer/scripts/lib/deploy/ledger.sh'
+equals 'deploy-test.sh checks the case and DOCS_ONLY_GIT before the classifier runs' \
+    "$(sed -n '/^fixture real-classifier-seam$/,/\/real-classifier-seam\/scripts\/docs-only\.sh /p' \
+        "${SCRIPT_DIR}/deploy-test.sh" | grep -xE 'deploy_ready|seams_ready DOCS_ONLY_GIT|.*/bin/bash .*')" \
+    $'deploy_ready\nseams_ready DOCS_ONLY_GIT\n    /bin/bash /srv/deploy-test/orbit/real-classifier-seam/scripts/docs-only.sh "${MERGE_SHA}" 2>&1 9>&-)"'
+
 sed -n -e '/^refuse() /p' -e '/^wipe_root() {$/,/^}$/p' -e '/^lay_deny_control() {$/,/^}$/p' \
+    -e '/^wait_for_lock() {$/,/^}$/p' -e '/^refuse_a_left_root() {$/,/^}$/p' \
     "${SCRIPT_DIR}/deploy-test.sh" >"${T}/root-steps.sh"
-# dt_dir_is_roots rc, function: runs it with rm, mkdir and install recording their argv in ${T}/argv instead.
+# dt_dir_is_roots rc, function: runs it with rm, mkdir, install, flock and note_holder recording their argv
+# in ${T}/argv instead; flock answers ${flock_rc:-0}, and dt_present ${present_rc:-1} for every path.
 root_step() { (
     # shellcheck source=/dev/null
     . "${T}/root-steps.sh"
     : >"${T}/argv"
     dir_rc=$1
     dt_dir_is_roots() { return "${dir_rc}"; }
+    dt_present() { return "${present_rc:-1}"; }
     rm() { printf 'rm %s\n' "$*" >>"${T}/argv"; }
     mkdir() { printf 'mkdir %s\n' "$*" >>"${T}/argv"; }
     install() { printf 'install %s\n' "$*" >>"${T}/argv"; }
+    flock() { printf 'flock %s\n' "$*" >>"${T}/argv"; return "${flock_rc:-0}"; }
+    note_holder() { printf 'note_holder\n' >>"${T}/argv"; }
     # shellcheck disable=SC2034 # read by lay_deny_control
     FAKES=/committed
     ("$2") 2>&1
@@ -100,13 +135,26 @@ equals 'a root that is root'"'"'s alone is removed by its literal path' "$(cat "
 equals 'lay_deny_control refuses a deny-control dir that is not root 0700' "$(root_step 1 lay_deny_control | tail -2)" \
     'deploy-test: REFUSED: /srv/deploy-test/deny-control is not a real directory, root-owned and mode 0700'$'\n''rc=1'
 equals 'and lays no target' "$(grep -c '^install ' "${T}/argv")" 0
-if [ ! -e /srv/deploy-test/deny-control/orbit-target.sh ]; then
-    root_step 0 lay_deny_control >/dev/null
-    equals 'a missing target is laid from the committed copy, root 0755' "$(grep '^install ' "${T}/argv")" \
-        'install -o root -g root -m 0755 /committed/deny-control/target.sh /srv/deploy-test/deny-control/orbit-target.sh'
-else
-    printf 'skip a missing target is laid: this user sees one at /srv/deploy-test/deny-control/orbit-target.sh\n'
-fi
+root_step 0 lay_deny_control >/dev/null
+equals 'a missing target is laid from the committed copy, root 0755' "$(grep '^install ' "${T}/argv")" \
+    'install -o root -g root -m 0755 /committed/deny-control/target.sh /srv/deploy-test/deny-control/orbit-target.sh'
+# shellcheck disable=SC2016 # the recovery names the commands, unexpanded
+DIFFERS_HINT='read both with `cmp scripts/test-bin/deny-control/target.sh /srv/deploy-test/deny-control/orbit-target.sh`, then, as root, `rm /srv/deploy-test/deny-control/orbit-target.sh`, and the next run lays it again'
+equals 'a target that differs from the committed copy is refused, naming the recovery' \
+    "$(present_rc=0 root_step 0 lay_deny_control)" \
+    "deploy-test: REFUSED: /srv/deploy-test/deny-control/orbit-target.sh differs from scripts/test-bin/deny-control/target.sh: ${DIFFERS_HINT}"$'\n''rc=1'
+equals 'and nothing replaces it' "$(cat "${T}/argv")" ''
+
+equals 'a lock held past the wait is refused, naming the holder file' "$(flock_rc=1 root_step 0 wait_for_lock)" \
+    'deploy-test: REFUSED: another deploy-test run still holds /srv/deploy-test/orbit.lock after 900 s; /srv/deploy-test/orbit.holder names it'$'\n''rc=1'
+equals 'and the wait is 900 s on the lock fd, noting no holder' "$(cat "${T}/argv")" 'flock -w 900 9'
+equals 'a free lock is taken, then its holder noted' "$(root_step 0 wait_for_lock)$(cat "${T}/argv")" \
+    'rc=0flock -w 900 9'$'\n''note_holder'
+# shellcheck disable=SC2016 # the hint names the command, unexpanded
+LEFT_HINT='count it with `find /srv/deploy-test/orbit | wc -l`, then remove it by hand as decision deploy-test-runs-literal-paths-under-one-root says'
+equals 'a root an earlier run left is refused, naming the recovery' "$(present_rc=0 root_step 0 refuse_a_left_root)" \
+    "deploy-test: REFUSED: /srv/deploy-test/orbit already exists, so an earlier run left it: ${LEFT_HINT}"$'\n''rc=1'
+equals 'no root left behind passes' "$(root_step 0 refuse_a_left_root)" 'rc=0'
 
 equals 'every run line in deploy-test.sh is under its own case' "$(dt_call_sites "${SCRIPT_DIR}/deploy-test.sh")" ''
 equals 'deploy-test.sh lays exactly the cases its list names' \

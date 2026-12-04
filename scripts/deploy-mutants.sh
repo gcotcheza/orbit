@@ -4,8 +4,10 @@
 #
 #   scripts/deploy-mutants.sh
 #
-# A verify.sh mutation is run against scripts/verify-test.sh; everything else
-# against scripts/deploy-test.sh, which fakes verify.sh out entirely.
+# A verify.sh mutation is run against scripts/verify-test.sh, a check.sh one against
+# scripts/check-test.sh, a guards-lib or guards_mutant one against scripts/deploy-test-guards-test.sh,
+# a deploy-lib.sh one against scripts/deploy-lib-test.sh; everything else against
+# scripts/deploy-test.sh, which fakes verify.sh out entirely.
 #
 # It never reads /var/www/orbit, never runs docker and never runs gh. It runs as
 # root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
@@ -53,7 +55,7 @@ if [ $# -gt 0 ]; then
     fi
 fi
 
-# deploy-test.sh holds one lock over its one root, so a second suite at once would refuse.
+# deploy-test.sh holds one lock over its one root, so a second suite at once would only wait.
 JOBS=1
 
 mutant() {
@@ -62,6 +64,9 @@ mutant() {
     ran=$((ran + 1))
     run_mutant "$@"
 }
+
+# A deploy-test.sh mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads that file.
+guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
 
 # A check name must end where the harness ends it, or a name another one starts
 # with answers for it. These six are how fail()'s callers end one.
@@ -97,8 +102,12 @@ run_mutant() {
     harness="${dir}/scripts/deploy-test.sh"
     [ "${target}" = 'verify.sh' ] && harness="${dir}/scripts/verify-test.sh"
     [ "${target}" = 'lib/gate/deploy-test-guards.sh' ] && harness="${dir}/scripts/deploy-test-guards-test.sh"
+    [ -z "${GUARDS_HARNESS:-}" ] || harness="${dir}/scripts/deploy-test-guards-test.sh"
     if [ "${target}" = 'lib/gate/deploy-lib.sh' ]; then
         harness="${dir}/scripts/deploy-lib-test.sh"
+        harness_args=("${dir}")
+    elif [ "${target}" = 'check.sh' ]; then
+        harness="${dir}/scripts/check-test.sh"
         harness_args=("${dir}")
     else
         # Laid where fleet-deploy lays it, so a mutant can break the lib there.
@@ -198,8 +207,8 @@ mutant 'the suite quietly ignores a caller'"'"'s DEPLOY_SH' deploy-test.sh \
     '/^\[ -z "\${DEPLOY_SH+x}/d' \
     "a caller's DEPLOY_SH is refused, never quietly ignored"
 mutant 'the suite runs in a root others can write' deploy-test.sh \
-    's|^mkdir -m 0711 /srv/deploy-test/orbit |mkdir -m 0777 /srv/deploy-test/orbit |' \
-    '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0711'
+    's|^mkdir -m 0700 /srv/deploy-test/orbit |mkdir -m 0777 /srv/deploy-test/orbit |' \
+    '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0700'
 mutant 'a case whose scripts/ the app user owns is run' deploy-test.sh \
     's|^    chmod -R go-w "\${CASE}/scripts" "\${CASE}/bin"$|&\n    /usr/bin/chown -R 65534 "${CASE}/scripts"|' \
     'REFUSED: root runs nothing another uid owns or can write'
@@ -248,6 +257,69 @@ mutant 'a seam in a dir others can write passes the seam check' lib/gate/deploy-
 mutant 'a seam in a dir another uid owns passes the seam check' lib/gate/deploy-test-guards.sh \
     's/-maxdepth 0 \\( ! -user 0 -o /-maxdepth 0 \\( /' \
     'a seam in a dir another uid owns is named'
+mutant 'a seam whose program file another uid owns passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/if dt_present "\${prog}" \&\& \[ -n "\$(dt_not_roots_alone "\${prog}")" \]; then/if false; then/' \
+    'a seam whose program file another uid owns is named'
+mutant 'the seam check ignores the seams its caller names' lib/gate/deploy-test-guards.sh \
+    's/^    \[ \$# -gt 0 \] || set -- /    set -- /' \
+    'a seam the caller names is checked, and only it'
+mutant 'a dangling link is not present' lib/gate/deploy-test-guards.sh \
+    's/\[ -e "\$1" \] || \[ -L "\$1" \]/[ -e "$1" ]/' \
+    'a dangling link is present'
+guards_mutant 'the ledger writer runs git by bare name' deploy-test.sh \
+    's/^GATE_LEDGER_GIT="\/usr\/bin\/git -C /GATE_LEDGER_GIT="git -C /' \
+    'the ledger writer'"'"'s GATE_LEDGER_GIT, as deploy-test.sh sets it, passes the seam check'
+guards_mutant 'the classifier seam runs git by bare name' deploy-test.sh \
+    's/^DOCS_ONLY_GIT="\/usr\/bin\/git -C /DOCS_ONLY_GIT="git -C /' \
+    'the classifier case'"'"'s DOCS_ONLY_GIT, as deploy-test.sh sets it, passes the seam check'
+guards_mutant 'GATE_LEDGER_GIT goes unchecked before ledger.sh is sourced' deploy-test.sh \
+    '/^seams_ready GATE_LEDGER_GIT$/d' \
+    'deploy-test.sh checks the case and GATE_LEDGER_GIT before it sources ledger.sh'
+guards_mutant 'the ledger-writer case goes unchecked before ledger.sh is sourced' deploy-test.sh \
+    '/^fixture ledger-writer$/{n;/^deploy_ready$/d}' \
+    'deploy-test.sh checks the case and GATE_LEDGER_GIT before it sources ledger.sh'
+guards_mutant 'DOCS_ONLY_GIT goes unchecked before the classifier runs' deploy-test.sh \
+    '/^seams_ready DOCS_ONLY_GIT$/d' \
+    'deploy-test.sh checks the case and DOCS_ONLY_GIT before the classifier runs'
+guards_mutant 'a lock held past the wait is not refused' deploy-test.sh \
+    's/^    flock -w 900 9 || refuse .*$/    flock -w 900 9 || :/' \
+    'a lock held past the wait is refused, naming the holder file'
+guards_mutant 'the lock is not waited for' deploy-test.sh \
+    's/^    flock -w 900 9 ||/    flock -n 9 ||/' \
+    'and the wait is 900 s on the lock fd, noting no holder'
+guards_mutant 'the lock refusal stops naming the holder file' deploy-test.sh \
+    's/; \/srv\/deploy-test\/orbit\.holder names it//' \
+    'a lock held past the wait is refused, naming the holder file'
+guards_mutant 'a root an earlier run left is not refused' deploy-test.sh \
+    's/^    if dt_present \/srv\/deploy-test\/orbit; then$/    if false; then/' \
+    'a root an earlier run left is refused, naming the recovery'
+guards_mutant 'the deny-control differs refusal loses its recovery' deploy-test.sh \
+    's/: read both with `cmp .*, and the next run lays it again//' \
+    'a target that differs from the committed copy is refused, naming the recovery'
+guards_mutant 'wipe_root safety condition replaced by true' deploy-test.sh \
+    's/^    if ! dt_dir_is_roots \/srv\/deploy-test 755 || ! dt_dir_is_roots \/srv\/deploy-test\/orbit 700; then$/    if ! true || ! true; then/' \
+    'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
+guards_mutant 'wipe_root refusal loses its recovery hint' deploy-test.sh \
+    's/so it is left for a person: count it with `find \/srv\/deploy-test\/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
+    'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
+guards_mutant 'deny-control dir stat check replaced by true' deploy-test.sh \
+    's/^    dt_dir_is_roots \/srv\/deploy-test\/deny-control 700 || refuse/    true || refuse/' \
+    'lay_deny_control refuses a deny-control dir that is not root 0700'
+guards_mutant 'deny-control install line loosened to 0777' deploy-test.sh \
+    's/install -o root -g root -m 0755 "\${FAKES}\/deny-control\/target.sh"/install -o root -g root -m 0777 "${FAKES}\/deny-control\/target.sh"/' \
+    'a missing target is laid from the committed copy, root 0755'
+guards_mutant 'deploy_env lock-fd close deleted' deploy-test.sh \
+    '/^    exec 9>&-$/d' \
+    'deploy_env closes the lock fd before deploy.sh inherits it'
+guards_mutant 'first runuser child keeps the lock fd' deploy-test.sh \
+    '/runuser -u nobody -- bash -s/s/ 9>&-)"$/)"/' \
+    'every runuser child of deploy-test.sh closes the lock fd'
+guards_mutant 'second runuser child keeps the lock fd' deploy-test.sh \
+    '/runuser -u nobody -- env DEPLOY_SH=/s/ 9>&-)"$/)"/' \
+    'every runuser child of deploy-test.sh closes the lock fd'
+mutant 'the gate never runs the deploy-test cases that refuse root' check.sh \
+    '/^runuser -u nobody -- env TMPDIR="\$nonroot_tmp" bash -- "\$here\/scripts\/deploy-test-nonroot\.sh"$/d' \
+    '3 the dev runner runs the deploy-test cases that refuse root as nobody'
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"

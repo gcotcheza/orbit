@@ -62,39 +62,51 @@ CASE_DRIFT="$(dt_case_list "${BASH_SOURCE[0]}" "${SCRIPT_DIR}/deploy-test-cases.
 SITE_DRIFT="$(dt_call_sites "${BASH_SOURCE[0]}")"
 [ -z "${SITE_DRIFT}" ] || { fail "a run line names another case's directory:"$'\n'"${SITE_DRIFT}"; exit 1; }
 
-if [ ! -e /srv/deploy-test ] && [ ! -L /srv/deploy-test ]; then
+if ! dt_present /srv/deploy-test; then
     mkdir -m 0755 /srv/deploy-test || refuse 'could not make /srv/deploy-test'
 fi
 dt_dir_is_roots /srv/deploy-test 755 || refuse '/srv/deploy-test is not a real directory, root-owned and mode 0755'
 exec 9>>/srv/deploy-test/orbit.lock || refuse 'could not open /srv/deploy-test/orbit.lock'
-flock -n 9 || refuse 'another deploy-test run holds /srv/deploy-test/orbit.lock'
-if [ -e /srv/deploy-test/orbit ] || [ -L /srv/deploy-test/orbit ]; then
-    refuse '/srv/deploy-test/orbit already exists, so an earlier run left it: count it with `find /srv/deploy-test/orbit | wc -l`, then remove it by hand as decision deploy-test-runs-literal-paths-under-one-root says'
-fi
+# One Orbit deploy-test per box: a second run waits for the first, then gives up and names it.
+wait_for_lock() {
+    flock -w 900 9 || refuse 'another deploy-test run still holds /srv/deploy-test/orbit.lock after 900 s; /srv/deploy-test/orbit.holder names it'
+    note_holder
+}
+note_holder() {
+    printf 'pid %s, tree %s, since %s\n' "$$" "${SCRIPT_DIR}" "$(date -u +%FT%TZ)" >/srv/deploy-test/orbit.holder \
+        || refuse 'could not write /srv/deploy-test/orbit.holder'
+}
+refuse_a_left_root() {
+    if dt_present /srv/deploy-test/orbit; then
+        refuse '/srv/deploy-test/orbit already exists, so an earlier run left it: count it with `find /srv/deploy-test/orbit | wc -l`, then remove it by hand as decision deploy-test-runs-literal-paths-under-one-root says'
+    fi
+}
+wait_for_lock
+refuse_a_left_root
 # The deny control's target, kept outside the run root: laid once from the committed copy, then only compared.
 lay_deny_control() {
-    if [ ! -e /srv/deploy-test/deny-control ] && [ ! -L /srv/deploy-test/deny-control ]; then
+    if ! dt_present /srv/deploy-test/deny-control; then
         mkdir -m 0700 /srv/deploy-test/deny-control || refuse 'could not make /srv/deploy-test/deny-control'
     fi
     dt_dir_is_roots /srv/deploy-test/deny-control 700 || refuse '/srv/deploy-test/deny-control is not a real directory, root-owned and mode 0700'
-    if [ ! -e /srv/deploy-test/deny-control/orbit-target.sh ] && [ ! -L /srv/deploy-test/deny-control/orbit-target.sh ]; then
+    if ! dt_present /srv/deploy-test/deny-control/orbit-target.sh; then
         install -o root -g root -m 0755 "${FAKES}/deny-control/target.sh" /srv/deploy-test/deny-control/orbit-target.sh \
             || refuse 'could not lay /srv/deploy-test/deny-control/orbit-target.sh'
     elif [ -L /srv/deploy-test/deny-control/orbit-target.sh ] \
         || ! /usr/bin/cmp -s "${FAKES}/deny-control/target.sh" /srv/deploy-test/deny-control/orbit-target.sh; then
-        refuse '/srv/deploy-test/deny-control/orbit-target.sh differs from scripts/test-bin/deny-control/target.sh: read it before anything replaces it'
+        refuse '/srv/deploy-test/deny-control/orbit-target.sh differs from scripts/test-bin/deny-control/target.sh: read both with `cmp scripts/test-bin/deny-control/target.sh /srv/deploy-test/deny-control/orbit-target.sh`, then, as root, `rm /srv/deploy-test/deny-control/orbit-target.sh`, and the next run lays it again'
     fi
 }
 lay_deny_control
-# 0711: the lib's config-cache step passes through as the app user; nothing app-owned holds a file root runs.
-mkdir -m 0711 /srv/deploy-test/orbit || refuse 'could not make /srv/deploy-test/orbit'
-if ! dt_dir_is_roots /srv/deploy-test/orbit 711; then
+# 0700: nothing but root passes through the run root.
+mkdir -m 0700 /srv/deploy-test/orbit || refuse 'could not make /srv/deploy-test/orbit'
+if ! dt_dir_is_roots /srv/deploy-test/orbit 700; then
     rmdir /srv/deploy-test/orbit
-    fail '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0711'
+    fail '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0700'
     exit 1
 fi
 wipe_root() {
-    if ! dt_dir_is_roots /srv/deploy-test 755 || ! dt_dir_is_roots /srv/deploy-test/orbit 711; then
+    if ! dt_dir_is_roots /srv/deploy-test 755 || ! dt_dir_is_roots /srv/deploy-test/orbit 700; then
         printf 'deploy-test: REFUSED: /srv/deploy-test/orbit or its parent is no longer root'"'"'s alone, so it is left for a person: count it with `find /srv/deploy-test/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says\n' >&2
         return 1
     fi
@@ -109,7 +121,6 @@ mkdir -m 0755 /srv/deploy-test/orbit/.template-bin
 install -m 0755 "${FAKES}/deploy/gpg" /srv/deploy-test/orbit/.template-bin/gpg
 BREACH_LOG=/srv/deploy-test/orbit/checkout-helpers.argv
 : >"${BREACH_LOG}"
-# Belt and braces: deploy_env names every one of these per case, and nothing falls back to root's.
 export DEPLOY_RECORD_ROOT=/srv/deploy-test/orbit/no-record GATE_LEDGER=/srv/deploy-test/orbit/no-ledger DEPLOY_LOG_ROOT=/srv/deploy-test/orbit/no-logs
 
 git_at() { git -C "$ROOT" -c user.name=t -c user.email=t@example.invalid "$@"; }
@@ -348,6 +359,13 @@ deploy_ready() {
     [ -z "${bad}" ] || { fail "REFUSED: root runs nothing another uid owns or can write: ${bad}"; exit 1; }
     bad="$(deploy_env; dt_program_seams; echo end)"
     [ "${bad}" = end ] || { fail "REFUSED: a program seam is unsafe: ${bad%end}"; exit 1; }
+}
+
+# seam...: the same refusal, for a seam the suite sets itself outside deploy_env.
+seams_ready() {
+    local bad
+    bad="$(dt_program_seams "$@")"
+    [ -z "${bad}" ] || { fail "REFUSED: a program seam is unsafe: ${bad}"; exit 1; }
 }
 
 deploy_done() {
@@ -658,11 +676,14 @@ contains 'and names the code it found' "$(cat "$(log_file)")" 'CODE: app/feature
 fixture real-classifier-seam
 cp "${REAL_CLASSIFIER}" "${CASE}/scripts/docs-only.sh"
 deploy_ready
-OUT="$(cd "${ROOT}" && DOCS_ONLY_GIT="/usr/bin/git -C ${CASE}/origin.git" \
+DOCS_ONLY_GIT="/usr/bin/git -C ${CASE}/origin.git"
+seams_ready DOCS_ONLY_GIT
+OUT="$(cd "${ROOT}" && export DOCS_ONLY_GIT && \
     PATH=/srv/deploy-test/orbit/real-classifier-seam/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/real-classifier-seam/scripts/docs-only.sh "${MERGE_SHA}" 2>&1 9>&-)"
 equals 'a seam naming another tree than the caller stands in exits' "$?" 3
 contains 'and the classifier refuses it' "${OUT}" "DOCS_ONLY_GIT points at ${CASE}/origin.git but this script runs in ${ROOT}."
+unset DOCS_ONLY_GIT
 
 fixture nothing-to-land
 CLASSIFY_RC=2
@@ -1213,12 +1234,15 @@ fi
 
 # --- 12. the ledger writer ----------------------------------------------------
 fixture ledger-writer
+deploy_ready
+GATE_LEDGER_GIT="/usr/bin/git -C ${ROOT}"
+seams_ready GATE_LEDGER_GIT
 # shellcheck source=/srv/engineering-standards/scripts/lib/deploy/ledger.sh
 . /srv/deploy-test/orbit/ledger-writer/scripts/lib/deploy/ledger.sh
 LEDGER_OUT="${CASE}/written"
 : >"${LEDGER_OUT}"
-GATE_LEDGER_GIT="git -C ${ROOT}" gate_ledger_arm
-GATE_SUITE_PASSED=1 GATE_LEDGER="${LEDGER_OUT}" GATE_LEDGER_GIT="git -C ${ROOT}" \
+gate_ledger_arm
+GATE_SUITE_PASSED=1 GATE_LEDGER="${LEDGER_OUT}" \
     gate_ledger_record ci 0 /tmp/ci.log >/dev/null
 CLEAN_LINE="$(tail -1 "${LEDGER_OUT}")"
 if printf '%s' "${CLEAN_LINE}" | grep -qE "^${LIVE_SHA} ci [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z 0 /tmp/ci\.log $(git_at rev-parse "${LIVE_SHA}^{tree}")$"; then
@@ -1227,15 +1251,16 @@ else
     fail "the ledger line is not <sha> <kind> <utc> <rc> <log> <tree>: ${CLEAN_LINE}"
 fi
 unset GATE_SUITE_PASSED
-GATE_LEDGER="${LEDGER_OUT}" GATE_LEDGER_GIT="git -C ${ROOT}" \
+GATE_LEDGER="${LEDGER_OUT}" \
     gate_ledger_record ci 0 /tmp/ci.log >/dev/null 2>&1
 contains 'rc 0 without the suite saying so is recorded red' "$(tail -1 "${LEDGER_OUT}")" ' ci '
 equals 'and the rc recorded is 1' "$(tail -1 "${LEDGER_OUT}" | awk '{print $4}')" '1'
 printf 'uncommitted\n' >>"${ROOT}/app/base.txt"
-DIRTY_ERR="$(GATE_LEDGER="${LEDGER_OUT}" GATE_LEDGER_GIT="git -C ${ROOT}" \
+DIRTY_ERR="$(GATE_LEDGER="${LEDGER_OUT}" \
     gate_ledger_record e2e 1 /tmp/e2e.log 2>&1 >/dev/null)"
 equals 'a dirty tree writes no row' "$(wc -l <"${LEDGER_OUT}")" '2'
 contains 'and says to commit first' "${DIRTY_ERR}" 'gate-ledger: dirty tree: no ledger row — commit, then gate the tip'
+unset GATE_LEDGER_GIT
 
 # --- 13. a restart is not readiness ------------------------------------------
 fixture health-immediate
