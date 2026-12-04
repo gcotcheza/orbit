@@ -8,7 +8,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 # shellcheck source=scripts/lib/gate/deploy-test-guards.sh
 . "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
 T="$(mktemp -d "${TMPDIR:-/tmp}/deploy-test-guards.XXXXXXXX")" || exit 1
-trap 'rm -rf -- "${T:?}"' EXIT
+trap 'chmod -R u+w -- "${T:?}"; rm -rf -- "${T:?}"' EXIT
 
 fails=0
 pass() { printf 'ok   %s\n' "$*"; }
@@ -138,16 +138,26 @@ sed 's/= "0 \$2" \]$/= "'"$(id -u)"' $2" ]/' "${SCRIPT_DIR}/lib/gate/deploy-test
 equals 'the uid copy of the lib checks this uid' "$(grep -cF "= \"$(id -u) \$2\" ]" "${T}/guards-uid.sh")" 1
 # shellcheck disable=SC2016 # the fake's own text
 printf '%s\n' 'mkdir -m "$2" "$1/orbit" && mkdir -p "$1/orbit/case/bin" && : >"$1/orbit/case/bin/f"' 'exit "$3"' >"${T}/fake-harness.sh"
-# <parent> <its mode> <the root's mode> <harness rc>: run_mutant's tail, after a harness that only lays a root and exits rc.
+# run_mutant's own lines from its wait to its wipe, aimed at "${parent}" instead of /srv/deploy-test.
+sed -n '/^    wait "\${pid}"$/,/^    dt_wipe_left_root /p' "${SCRIPT_DIR}/deploy-mutants.sh" \
+    | sed 's#/srv/deploy-test#"${parent}"#g' >"${T}/caller-tail.sh"
+equals 'the caller tail is read from deploy-mutants.sh, from its wait to its wipe' \
+    "$(sed -n '1p;$p' "${T}/caller-tail.sh" | paste -sd'|')" \
+    '    wait "${pid}"|    dt_wipe_left_root "${parent}" "${parent}"/orbit "${parent}"/orbit.lock'
+# <parent> <its mode> <the root's mode> <harness rc>: that tail, after a harness that only lays a root and exits rc.
 caller_wipe() { (
     # shellcheck source=/dev/null
     . "${T}/guards-uid.sh"
+    kill() { :; }
     mkdir -m "$2" "$1"
     bash -- "${T}/fake-harness.sh" "$1" "$3" "$4" &
-    wait "$!"
-    printf 'harness rc=%s\n' "$?"
-    dt_wipe_left_root "$1" "$1/orbit" "$1/orbit.lock" 2>&1
-    printf 'wipe rc=%s, root there: %s\n' "$?" "$(yes_no dt_present "$1/orbit/case/bin/f")"
+    # shellcheck disable=SC2034 # read by the tail, which sets rc
+    parent=$1 watcher='' pid=$! rc=unset
+    # shellcheck source=/dev/null
+    . "${T}/caller-tail.sh" >"${T}/tail.out" 2>&1
+    wipe_rc=$?
+    printf 'harness rc=%s\n%s\n' "${rc}" "$(cat "${T}/tail.out")"
+    printf 'wipe rc=%s, root there: %s\n' "${wipe_rc}" "$(yes_no dt_present "$1/orbit/case/bin/f")"
 ); }
 for rc in 137 124; do
     equals "a caller's wipe after a harness that exited ${rc} removes the left root" "$(caller_wipe "${T}/w${rc}" 755 700 "${rc}")" \
@@ -266,6 +276,30 @@ else
         fail "a deny control with no committed copy beside it cannot compare (4): rc ${RC}: ${OUT}"
     fi
 fi
+
+# shellcheck source=scripts/lib/gate/harness-copy.sh
+. "${SCRIPT_DIR}/lib/gate/harness-copy.sh"
+mkdir -p "${T}/hc-src/sub" "${T}/hc-there"
+printf 'one\n' >"${T}/hc-src/sub/f"
+lay() { # <dest> -> its REFUSED line, then "|rc=<rc>"
+    harness_copy "${T}/hc-src" "${T}/$1" 2>"${T}/lay.err"
+    local rc=$?
+    printf '%s|rc=%s' "$(grep '^REFUSED' "${T}/lay.err")" "${rc}"
+}
+equals 'a harness copy is laid, sealed and passes its check' "$(lay hc-ok):$(find "${T}/hc-ok" -perm /222 | wc -l)" '|rc=0:0'
+equals 'a harness copy onto a dir that exists is refused' "$(lay hc-there)" \
+    "REFUSED: could not lay the harness copy ${T}/hc-there from ${T}/hc-src|rc=1"
+chmod u+w "${T}/hc-ok/sub/f"
+equals 'a harness copy with a writable file is refused' "$(harness_copy_check "${T}/hc-src" "${T}/hc-ok" 2>&1)" \
+    "REFUSED: the harness copy ${T}/hc-ok is writable: ${T}/hc-ok/sub/f"
+chmod a-w "${T}/hc-ok/sub/f"
+equals 'a harness copy another uid owns is refused' "$(HARNESS_COPY_OWNER=4242; harness_copy_check "${T}/hc-src" "${T}/hc-ok" 2>&1)" \
+    "REFUSED: the harness copy ${T}/hc-ok is not its runner's, uid 4242: ${T}/hc-ok"
+printf 'two\n' >>"${T}/hc-src/sub/f"
+equals 'a harness copy whose source changed since is refused' "$(harness_copy_check "${T}/hc-src" "${T}/hc-ok" 2>&1)" \
+    "REFUSED: the harness copy ${T}/hc-ok differs from ${T}/hc-src: compare them with: diff -rq ${T}/hc-src ${T}/hc-ok"
+harness_copy_remove "${T}/hc-ok"
+equals 'and a sealed copy is removed by its runner' "$(yes_no dt_present "${T}/hc-ok")" no
 
 equals 'every run line in deploy-test.sh is under its own case' "$(dt_call_sites "${SCRIPT_DIR}/deploy-test.sh")" ''
 equals 'deploy-test.sh lays exactly the cases its list names' \

@@ -11,7 +11,8 @@
 #
 # It never reads /var/www/orbit, never runs docker and never runs gh. It runs as
 # root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
-# beside this tree, in its lane, never loose in the shared scratch root.
+# beside this tree, in its lane, never loose in the shared scratch root, and is taken
+# from one sealed copy of scripts/ and of the lib (lib/gate/harness-copy.sh).
 #
 # `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; `--slot <n> <dir>` runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
@@ -45,8 +46,13 @@ deploy_lib_ready || exit 1
 . "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
+# shellcheck source=scripts/lib/gate/harness-copy.sh
+. "${SCRIPT_DIR}/lib/gate/harness-copy.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
 trap 'rm -rf "${WORK:?}"' EXIT
+PRISTINE="${WORK}/pristine"
+PRISTINE_LIB="${WORK}/pristine-lib"
+harness_copy "${SCRIPT_DIR}" "${PRISTINE}" && harness_copy "${DEPLOY_LIB}" "${PRISTINE_LIB}" || exit 1
 HARNESS_TIMEOUT=600
 missed=0
 n=0
@@ -82,7 +88,7 @@ run_mutant() {
     mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
     dir="${WORK}/${n}"
     mkdir -p "${dir}"
-    cp -r "${SCRIPT_DIR}" "${dir}/scripts"
+    cp -r "${PRISTINE}" "${dir}/scripts" && chmod -R u+w "${dir}/scripts" || exit "${MUTANT_STOP}"
     harness="${dir}/scripts/deploy-test.sh"
     [ "${target}" = 'verify.sh' ] && harness="${dir}/scripts/verify-test.sh"
     [ "${target}" = 'lib/gate/deploy-test-guards.sh' ] && harness="${dir}/scripts/deploy-test-guards-test.sh"
@@ -96,13 +102,13 @@ run_mutant() {
     else
         # Laid where fleet-deploy lays it, so a mutant can break the lib there.
         mkdir -p "${dir}/scripts/lib/deploy"
-        cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
+        cp "${PRISTINE_LIB}"/*.sh "${dir}/scripts/lib/deploy/" && chmod u+w "${dir}/scripts/lib/deploy/"*.sh || exit "${MUTANT_STOP}"
     fi
     sed -i "${expr}" "${dir}/scripts/${target}" || { printf 'BROKEN %s: sed failed\n' "${name}"; missed=$((missed + 1)); return; }
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
-    if cmp -s "${SCRIPT_DIR}/${target}" "${dir}/scripts/${target}" \
-        || { [ ! -e "${SCRIPT_DIR}/${target}" ] && cmp -s "${DEPLOY_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
+    if cmp -s "${PRISTINE}/${target}" "${dir}/scripts/${target}" \
+        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
         printf 'BROKEN %s: the mutation changed nothing in %s\n' "${name}" "${target}"
         missed=$((missed + 1))
         return
@@ -320,6 +326,18 @@ mutant 'the wipe stops checking its parent' lib/gate/deploy-test-guards.sh \
 mutant 'the wipe stops checking its root' lib/gate/deploy-test-guards.sh \
     's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$1" 755; then/' \
     'a caller'"'"'s wipe refuses a root that is not mode 700, and leaves it'
+guards_mutant 'a harness copy may land on an existing dir' lib/gate/harness-copy.sh \
+    's|/usr/bin/mkdir -- "\$2"|/usr/bin/mkdir -p -- "$2"|' \
+    'a harness copy onto a dir that exists is refused'
+guards_mutant 'a writable harness copy passes' lib/gate/harness-copy.sh \
+    's| ! -type l -perm /222 | -false |' \
+    'a harness copy with a writable file is refused'
+guards_mutant 'a harness copy another uid owns passes' lib/gate/harness-copy.sh \
+    's| ! -user "\${HARNESS_COPY_OWNER}" | -false |' \
+    'a harness copy another uid owns is refused'
+guards_mutant 'a harness copy that differs from its source passes' lib/gate/harness-copy.sh \
+    's|^    if ! /usr/bin/diff -rq |    if ! true |' \
+    'a harness copy whose source changed since is refused'
 mutant 'wipe_root refusal loses its recovery hint' lib/gate/deploy-test-guards.sh \
     's/so it is left for a person: count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
     'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
