@@ -65,7 +65,7 @@ mutant() {
     run_mutant "$@"
 }
 
-# A deploy-test.sh mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads that file.
+# A deploy-test.sh or deny-control mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads it.
 guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
 
 # A check name must end where the harness ends it, or a name another one starts
@@ -296,6 +296,12 @@ guards_mutant 'a root an earlier run left is not refused' deploy-test.sh \
 guards_mutant 'the deny-control differs refusal loses its recovery' deploy-test.sh \
     's/: read both with `cmp .*, and the next run lays it again//' \
     'a target that differs from the committed copy is refused, naming the recovery'
+guards_mutant 'the deny control runs the target by its file name again' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh$#/bin/bash /srv/deploy-test/deny-control/orbit-target.sh#' \
+    'the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1'
+guards_mutant 'the deny control loses its absent-target check' deploy-test-deny-control.sh \
+    '/^\[ -f \/srv\/deploy-test\/deny-control\/orbit-target.sh \] ||/d' \
+    'a deny control whose target is absent says so (4), neither ran nor refused'
 guards_mutant 'wipe_root safety condition replaced by true' deploy-test.sh \
     's/^    if ! dt_dir_is_roots \/srv\/deploy-test 755 || ! dt_dir_is_roots \/srv\/deploy-test\/orbit 700; then$/    if ! true || ! true; then/' \
     'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'

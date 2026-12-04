@@ -156,6 +156,26 @@ equals 'a root an earlier run left is refused, naming the recovery' "$(present_r
     "deploy-test: REFUSED: /srv/deploy-test/orbit already exists, so an earlier run left it: ${LEFT_HINT}"$'\n''rc=1'
 equals 'no root left behind passes' "$(root_step 0 refuse_a_left_root)" 'rc=0'
 
+DENY="${SCRIPT_DIR}/deploy-test-deny-control.sh"
+if [ "$(grep -cxF -- 'timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh' "${DENY}")" -eq 1 ] \
+    && [ "$(grep -cE -- 'env -i|/bin/bash /srv/deploy-test/deny-control|orbit-target\.sh +211' "${DENY}")" -eq 0 ] \
+    && [ "$(grep -cx 'exit 1' "${SCRIPT_DIR}/test-bin/deny-control/target.sh")" -eq 1 ]; then
+    pass 'the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1'
+else
+    fail "the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1: $(grep -n -- 'deny-control/' "${DENY}")"
+fi
+sed "s#/srv/deploy-test/deny-control/orbit-target.sh#${T}/dc-absent/orbit-target.sh#g" "${DENY}" >"${T}/deny-copy.sh"
+if [ "$(grep -c -- '/srv/deploy-test/' "${T}/deny-copy.sh")" -ne 0 ] || [ "$(grep -cF -- "${T}/dc-absent/orbit-target.sh" "${T}/deny-copy.sh")" -eq 0 ]; then
+    fail "a deny control whose target is absent says so (4), neither ran nor refused: the copy was not rewritten: $(grep -n -- 'orbit-target' "${T}/deny-copy.sh")"
+else
+    OUT="$(/bin/bash "${T}/deny-copy.sh" 2>&1)"; RC=$?
+    if [ "${RC}" -eq 4 ] && [[ "${OUT}" == *'target absent'* && "${OUT}" != *'did NOT refuse'* && "${OUT}" != *'read the refusal'* ]]; then
+        pass 'a deny control whose target is absent says so (4), neither ran nor refused'
+    else
+        fail "a deny control whose target is absent says so (4), neither ran nor refused: rc ${RC}: ${OUT}"
+    fi
+fi
+
 equals 'every run line in deploy-test.sh is under its own case' "$(dt_call_sites "${SCRIPT_DIR}/deploy-test.sh")" ''
 equals 'deploy-test.sh lays exactly the cases its list names' \
     "$(dt_case_list "${SCRIPT_DIR}/deploy-test.sh" "${SCRIPT_DIR}/deploy-test-cases.txt")" ''
