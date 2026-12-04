@@ -149,6 +149,7 @@ e2e_env_mount_ok() { # BASE FILE — FILE is BASE/<dir>/<file>, and it, its fold
 
 e2e_lane_compose() { # PROJECT TREE COPY ENV_FILE — sets E2E_COMPOSE: root's compose files and env file, the tree only as project directory
     unset -v "${!COMPOSE_@}"
+    # shellcheck disable=SC2034 # read by e2e.sh, which sources this lib
     E2E_COMPOSE=(docker compose -p "$1" --project-directory "$2" \
         -f "$3/docker-compose.e2e.yml" -f "$3/docker-compose.e2e-lane.yml" --env-file "$4")
 }
