@@ -91,6 +91,21 @@ equals 'a missing log says so, not that the wipe never ran' "$(mutant_left_root_
     "its log: missing, ${WORK}/no-such.log"
 
 MUT="${SCRIPTS}/deploy-mutants.sh"
+# A check.sh mutant is scored by check-test.sh unless deploy_test_mutant routes it; its named check must live there.
+routed() { # <helper> -> each of its check.sh mutants: <found in deploy-test.sh>/<found in check-test.sh>
+    awk -v h="$1" -v q="'" '$0 ~ ("^" h " " q "[^" q "]*" q " check[.]sh ") { f = 1; next }
+        f && $0 ~ ("^    " q ".*" q "$") { print; f = 0 }' "${MUT}" \
+        | sed -e "s/^    '//" -e "s/'\$//" -e 's/^check\.sh /$(basename "${gate}") /' \
+        | while IFS= read -r check; do
+            printf '%s/%s ' "$(grep -cF -- "${check}" "${SCRIPTS}/deploy-test.sh")" "$(grep -cF -- "${check}" "${SCRIPTS}/check-test.sh")"
+        done
+}
+equals 'and runs each check.sh mutant whose check is in deploy-test.sh there, not in check-test.sh' \
+    "$(routed deploy_test_mutant)" '1/0 1/0 1/0 1/0 '
+equals 'and leaves no check.sh mutant under check-test.sh naming a deploy-test.sh check' \
+    "$(routed mutant | grep -o '[1-9][0-9]*/0' | wc -l)" 0
+equals 'and routes deploy_test_mutant past check-test.sh' \
+    "$(grep -cxF "    elif [ \"\${target}\" = 'check.sh' ] && [ -z \"\${DEPLOY_TEST_HARNESS:-}\" ]; then" "${MUT}")" 1
 equals 'deploy-mutants.sh checks the literal run root before each mutant' \
     "$(grep -cxF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"' "${MUT}")" 1
 equals 'and after it, quoting the run when its root was left' \

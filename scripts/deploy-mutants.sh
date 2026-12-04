@@ -74,6 +74,8 @@ mutant() {
 
 # A deploy-test.sh or deny-control mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads it.
 guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
+# A check.sh mutant whose red shows in scripts/deploy-test.sh, which reads check.sh's ledger lines.
+deploy_test_mutant() { DEPLOY_TEST_HARNESS=1 mutant "$@"; }
 
 run_mutant() {
     local name=$1 target=$2 expr=$3 rc dir harness log pid watcher started
@@ -90,7 +92,7 @@ run_mutant() {
     if [ "${target}" = 'lib/gate/deploy-lib.sh' ]; then
         harness="${dir}/scripts/deploy-lib-test.sh"
         harness_args=("${dir}")
-    elif [ "${target}" = 'check.sh' ]; then
+    elif [ "${target}" = 'check.sh' ] && [ -z "${DEPLOY_TEST_HARNESS:-}" ]; then
         harness="${dir}/scripts/check-test.sh"
         harness_args=("${dir}")
     else
@@ -357,7 +359,7 @@ mutant 'the landing finishes on the short head again' deploy.sh \
 mutant 'the deploy finishes on the short head again' deploy.sh \
     '/^under_lock() {/,/^}/s/finish "\$MERGE_SHA"/finish "$($GIT rev-parse --short HEAD)"/' \
     'the deploy finishes'
-mutant 'the check gate never arms the ledger' check.sh \
+deploy_test_mutant 'the check gate never arms the ledger' check.sh \
     '/^gate_ledger_arm$/d' \
     'check.sh never arms the ledger'
 mutant 'the browser gate never arms the ledger' e2e.sh \
@@ -592,18 +594,18 @@ mutant 'a failing job prints no tail' deploy.sh \
 mutant 'the browser gate un-filters on a playwright filter' e2e.sh \
     's/"\${#PW_ARGS\[@\]}" -eq 0/true/' \
     'scripts/e2e.sh records a filtered run as a full green'
-mutant 'the check gate clears its filter above its refusals' check.sh \
+deploy_test_mutant 'the check gate clears its filter above its refusals' check.sh \
     '/^GATE_FILTERED=0$/d
 /^GATE_FILTERED=1$/a\
 GATE_FILTERED=0' \
     'scripts/check.sh records a run that never reached the list'
-mutant 'the check gate loses errexit inside its functions' check.sh \
+deploy_test_mutant 'the check gate loses errexit inside its functions' check.sh \
     's/^set -Eeuo pipefail$/set -euo pipefail/' \
     'check.sh loses errexit failures'
 mutant 'the browser gate loses errexit inside its functions' e2e.sh \
     's/^set -Eeuo pipefail$/set -euo pipefail/' \
     'e2e.sh loses errexit failures'
-mutant 'the check gate records from an EXIT trap' check.sh \
+deploy_test_mutant 'the check gate records from an EXIT trap' check.sh \
     's/^\(trap .*gate_record.*\) ERR$/\1 EXIT/' \
     'a gate records from an EXIT trap'
 mutant 'the browser gate records teardown as the suite' e2e.sh \
