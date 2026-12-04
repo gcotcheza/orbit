@@ -74,7 +74,7 @@ mutant() {
 guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
 
 run_mutant() {
-    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher
+    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher started
     local -a harness_args=()
     shift 3
     mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
@@ -110,6 +110,7 @@ run_mutant() {
     log="${dir}/harness.out"
     mkdir -p "${dir}/tmp"
     : >"${log}"
+    started=${SECONDS}
     # setsid: stopping the harness must take the deploy it is running with it,
     # or an orphan writes into a directory this script is already removing.
     TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
@@ -126,7 +127,7 @@ run_mutant() {
     rc=$?
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
-    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" \
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}$(mutant_run_end "${rc}" "$((SECONDS - started))")" \
         || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }
     if run_capped_timed_out "${rc}" && ! all_red "${log}" "$@"; then
         printf 'BROKEN %s: timed out after %ss\n' "${name}" "${HARNESS_TIMEOUT}"

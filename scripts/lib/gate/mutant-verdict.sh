@@ -48,6 +48,14 @@ mutant_verdict() { # <name> <log> <rc> <expected check...>
     return "${missed}"
 }
 
+# How a run ended, for the stop on a left root: a KILL means its EXIT trap, wipe_root, never ran.
+mutant_run_end() { # <harness rc> <seconds it ran>
+    case $1 in
+        137) printf ', whose harness was killed after %ss, before its wipe ran (rc 137: its TERM did not end it inside the grace)' "$2" ;;
+        124) printf ', whose harness hit its timeout after %ss (rc 124; its wipe line below says whether wipe_root ran)' "$2" ;;
+    esac
+}
+
 # Read under the suite's own lock, so a root another run is using now is not called left.
 mutant_root_absent() { # <literal run root> <its lock file> <when>
     { [ ! -e "$1" ] && [ ! -L "$1" ]; } && return 0

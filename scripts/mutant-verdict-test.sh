@@ -68,6 +68,17 @@ equals 'a root another run holds under the lock, then removes, is waited for, no
     "$(mutant_root_absent "${ROOT}" "${LOCK}" x; printf 'rc=%s' "$?")" 'rc=0'
 wait "${holder}"
 
+mkdir -m 0700 "${ROOT}"
+OUT="$(mutant_root_absent "${ROOT}" "${LOCK}" "after mutation 74, probe$(mutant_run_end 137 612)")"
+equals 'a root left by a KILLed run says the harness was killed before its wipe' "${OUT%%: ${ROOT} exists*}" \
+    'STOPPED after mutation 74, probe, whose harness was killed after 612s, before its wipe ran (rc 137: its TERM did not end it inside the grace)'
+equals 'and still names the count and the decision' "${OUT#*exists, }" \
+    "and every later deploy-test.sh run would refuse on it; count it with \`find ${ROOT} | wc -l\`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says"
+equals 'a run that hit its timeout says so, and leaves the wipe to its wipe line' "$(mutant_run_end 124 600)" \
+    ', whose harness hit its timeout after 600s (rc 124; its wipe line below says whether wipe_root ran)'
+equals 'a run that ended by itself adds nothing' "$(mutant_run_end 1 30)$(mutant_run_end 143 30)" ''
+rmdir "${ROOT}"
+
 { seq -f 'ok   %g' 1 50; printf 'deploy-test: removing /srv/deploy-test/orbit, 8595 entries\nrm: cannot remove x\n'; } >"${WORK}/left.log"
 OUT="$(mutant_left_root_log "${WORK}/left.log")"
 equals 'a left root quotes the run'"'"'s wipe line' "$(head -n 1 <<<"${OUT}")" \
@@ -83,8 +94,10 @@ MUT="${SCRIPTS}/deploy-mutants.sh"
 equals 'deploy-mutants.sh checks the literal run root before each mutant' \
     "$(grep -cxF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"' "${MUT}")" 1
 equals 'and after it, quoting the run when its root was left' \
-    "$(grep -A1 -xF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" \' "${MUT}" | tail -n 1)" \
+    "$(grep -A1 -xF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}$(mutant_run_end "${rc}" "$((SECONDS - started))")" \' "${MUT}" | tail -n 1)" \
     '        || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }'
+equals 'and times each run from just before its launch' \
+    "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
 equals 'and a slot turns that stop into the 255 that stops xargs' \
