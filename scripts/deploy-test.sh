@@ -469,8 +469,8 @@ from_main_merges() {
 }
 
 run_deploy() {
-    printf '#!/bin/bash\nexec /bin/bash -- "${DEPLOY_UNDER_TEST:?}" "$@"\n' >"${BIN}/deploy-under-test"
-    chmod 0755 "${BIN}/deploy-under-test"
+    printf '#!/bin/bash\nexec /bin/bash -- "${DEPLOY_UNDER_TEST:?}" "$@"\n' >"${BIN}/deploy-under-test" || return 1
+    chmod 0755 "${BIN}/deploy-under-test" || return 1
     OUT="$(${RUN_CAP:-} env \
         FAKE_BIN="${BIN}" FAKE_BIN_ROOT="${WORK}" \
         DEPLOY_UNDER_TEST="${DEPLOY_COPY:-${CASE}/scripts/deploy.sh}" \

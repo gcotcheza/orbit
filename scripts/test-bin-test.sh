@@ -83,6 +83,12 @@ equals 'and one a link under the work dir points out of it' "${RUN_RC}:${OUT}" \
 shim_run "${T}/bin" DEPLOY_UNDER_TEST="${T}/missing.sh" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
 equals 'and one that does not exist' "${RUN_RC}:${OUT}" \
     "126:test-bin: REFUSED: deploy-under-test: DEPLOY_UNDER_TEST ${T}/missing.sh does not resolve"
+mkdir -m 755 "${T}/other-fake"
+printf '#!/bin/bash\nexec /bin/bash -- %s "$@"\n' "${OUTSIDE}" >"${T}/other-fake/deploy-under-test"
+chmod 0755 "${T}/other-fake/deploy-under-test"
+shim_run "${T}/other-fake" DEPLOY_UNDER_TEST="${T}/target.sh" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
+equals 'a deploy-under-test fake in any other form is refused' "${RUN_RC}:${OUT}" \
+    "126:test-bin: REFUSED: deploy-under-test: ${T}/other-fake/deploy-under-test is not the fixed deploy-under-test fake"
 LINKS='chown curl deploy-under-test docker find gh git-as git-stalls gpg heavy-work'
 FALLBACK='chown find'
 equals 'test-bin links exactly these names to the shim' \

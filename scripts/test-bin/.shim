@@ -27,6 +27,9 @@ fi
 fake="${bin}/${name}"
 if [ -e "${fake}" ] || [ -L "${fake}" ]; then
     [ -f "${fake}" ] && [ ! -L "${fake}" ] && [ -x "${fake}" ] || refuse "${fake} is not an executable regular file"
+    if [ "${name}" = deploy-under-test ]; then
+        printf '%s' $'#!/bin/bash\nexec /bin/bash -- "${DEPLOY_UNDER_TEST:?}" "$@"\n' | /usr/bin/cmp -s -- "${fake}" - || refuse "${fake} is not the fixed deploy-under-test fake"
+    fi
     exec "${fake}" "$@"
 fi
 
