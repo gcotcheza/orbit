@@ -1369,7 +1369,7 @@ job_stalled() { # name, log line
     contains "$1 is named as a timeout" "${OUT}" "$2"
     absent "$1: nothing is DONE" "${OUT}" 'DONE #'
 }
-TIMED_OUT="REFUSED: git did not answer in 1s: git-stalls -C"
+TIMED_OUT='REFUSED: git did not answer in 1s:'
 
 stalled stall-branch 'rev-parse --abbrev-ref HEAD'
 deploy_ready
@@ -1377,7 +1377,7 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-branch/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-branch/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 equals 'a branch read that never answers exits' "${RUN_RC}" 1
-contains 'and is refused as a timeout' "${OUT}" "${TIMED_OUT} ${CASE}/orbit rev-parse --abbrev-ref HEAD"
+contains 'and is refused as a timeout' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse --abbrev-ref HEAD"
 untouched 'a branch read that never answers'
 
 fixture fail-branch
@@ -1394,7 +1394,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-log/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-log/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-contains 'a history read that never answers is refused' "${OUT}" "${TIMED_OUT} ${CASE}/orbit log --oneline -3"
+contains 'a history read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit log --oneline -3"
 untouched 'a history read that never answers'
 
 stalled stall-head-fetch 'fetch origin'
@@ -1402,7 +1402,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-head-fetch/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-head-fetch/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-contains "the head check's fetch that never answers is refused" "${OUT}" "${TIMED_OUT} ${CASE}/orbit fetch origin"
+contains "the head check's fetch that never answers is refused" "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit fetch origin"
 untouched "the head check's fetch that never answers"
 
 stalled stall-head-cat 'cat-file -e'
@@ -1410,7 +1410,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-head-cat/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-head-cat/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-contains "the head check's commit read that never answers is refused" "${OUT}" "${TIMED_OUT} ${CASE}/orbit cat-file -e"
+contains "the head check's commit read that never answers is refused" "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit cat-file -e"
 untouched "the head check's commit read that never answers"
 
 stalled stall-before 'rev-parse --short HEAD'
@@ -1418,7 +1418,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-before/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-before/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-contains 'a rollback-target read that never answers is refused' "${OUT}" "${TIMED_OUT} ${CASE}/orbit rev-parse --short HEAD"
+contains 'a rollback-target read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse --short HEAD"
 absent 'and nothing reaches STEP 1' "${OUT}" 'STEP 1 rollback target'
 untouched 'a rollback-target read that never answers'
 
@@ -1500,7 +1500,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/stall-nothing/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-nothing/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-contains 'a nothing-to-land head read that never answers is refused' "${OUT}" "${TIMED_OUT} ${CASE}/orbit rev-parse HEAD"
+contains 'a nothing-to-land head read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse HEAD"
 absent 'and it is not called nothing to land' "${OUT}" 'NOTHING TO LAND'
 
 fixture stall-classifier

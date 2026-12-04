@@ -39,9 +39,11 @@ if [ -n "${FAKE_COMPOSE_FAIL:-}" ]; then
         *"${FAKE_COMPOSE_FAIL}"*) printf 'compose: %s failed\n' "${FAKE_COMPOSE_FAIL}" >&2; exit 1 ;;
     esac
 fi
+# bash strips "${*##* }" word by word, so the service is the last argument, taken as one.
+for svc in "$@"; do :; done
 case "$*" in
-    'ps -q '*) printf 'cid-%s\n' "${*##* }" ;;
-    'ps '*) printf 'NAME STATUS\norbit-%s-1 Up 2 seconds%s\n' "${*##* }" "$(health_of "${*##* }")" ;;
+    'ps -q '*) printf 'cid-%s\n' "${svc}" ;;
+    'ps '*) printf 'NAME STATUS\norbit-%s-1 Up 2 seconds%s\n' "${svc}" "$(health_of "${svc}")" ;;
     *ps*) printf 'NAME STATUS\norbit-app-1 Up 2 hours\n' ;;
 esac
 exit 0
