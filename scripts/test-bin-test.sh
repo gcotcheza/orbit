@@ -67,7 +67,23 @@ ln -s -- "${SHIM_DIR}/.shim" "${T}/names/true"
 shim_run "${T}/bin" "${T}/names/true"
 equals 'a name with no fake and no listed real tool is refused' "${RUN_RC}:${OUT}" \
     "126:test-bin: REFUSED: true: no fake in ${T}/bin, and no real tool is listed for this name"
-LINKS='chown curl docker find gh git-as git-stalls gpg heavy-work'
+printf 'echo "target ran $*"\n' >"${T}/target.sh"
+printf '#!/bin/bash\nexec /bin/bash -- "${DEPLOY_UNDER_TEST:?}" "$@"\n' >"${T}/bin/deploy-under-test"
+chmod 0755 "${T}/bin/deploy-under-test"
+shim_run "${T}/bin" DEPLOY_UNDER_TEST="${T}/target.sh" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
+equals 'deploy-under-test runs a target under the work dir with its argv' "${RUN_RC}:${OUT}" '0:target ran -x'
+OUTSIDE=$(/usr/bin/realpath -e -- "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh")
+shim_run "${T}/bin" DEPLOY_UNDER_TEST="${OUTSIDE}" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
+equals 'deploy-under-test refuses a target outside the work dir' "${RUN_RC}:${OUT}" \
+    "126:test-bin: REFUSED: deploy-under-test: DEPLOY_UNDER_TEST ${OUTSIDE} is not under the work dir ${WORK}"
+ln -s -- "${OUTSIDE}" "${T}/escape.sh"
+shim_run "${T}/bin" DEPLOY_UNDER_TEST="${T}/escape.sh" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
+equals 'and one a link under the work dir points out of it' "${RUN_RC}:${OUT}" \
+    "126:test-bin: REFUSED: deploy-under-test: DEPLOY_UNDER_TEST ${OUTSIDE} is not under the work dir ${WORK}"
+shim_run "${T}/bin" DEPLOY_UNDER_TEST="${T}/missing.sh" /bin/bash "${SHIM_DIR}/deploy-under-test" -x
+equals 'and one that does not exist' "${RUN_RC}:${OUT}" \
+    "126:test-bin: REFUSED: deploy-under-test: DEPLOY_UNDER_TEST ${T}/missing.sh does not resolve"
+LINKS='chown curl deploy-under-test docker find gh git-as git-stalls gpg heavy-work'
 FALLBACK='chown find'
 equals 'test-bin links exactly these names to the shim' \
     "$(for f in "${SHIM_DIR}"/*; do printf '%s>%s ' "${f##*/}" "$(readlink -- "${f}")"; done)" \
@@ -76,7 +92,8 @@ equals 'and the shim lets exactly these reach a real tool' \
     "$(grep -cxF "    ${FALLBACK// /|}) ;;" "${SHIM_DIR}/.shim")" '1'
 mkdir -m 755 "${T}/empty"
 for n in ${LINKS}; do
-    OUT=$(env PATH=/nonexistent FAKE_BIN="${T}/empty" FAKE_BIN_ROOT="${WORK}" "${SHIM_DIR}/${n}" --version 2>&1); RUN_RC=$?
+    OUT=$(env PATH=/nonexistent FAKE_BIN="${T}/empty" FAKE_BIN_ROOT="${WORK}" DEPLOY_UNDER_TEST="${T}/target.sh" \
+        "${SHIM_DIR}/${n}" --version 2>&1); RUN_RC=$?
     case " ${FALLBACK} " in
         *" ${n} "*) contains "${n} with no fake reaches the real tool" "${RUN_RC}:${OUT}" "0:${n} " ;;
         *) equals "${n} with no fake is refused, never the real tool" "${RUN_RC}:${OUT}" \

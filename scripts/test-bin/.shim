@@ -19,6 +19,11 @@ for dir in "${root}" "${bin}"; do
     (( (8#${meta#* } & 8#022) == 0 )) || refuse "${dir} is group- or world-writable"
 done
 
+if [ "${name}" = deploy-under-test ]; then
+    target=$(/usr/bin/realpath -e -- "${DEPLOY_UNDER_TEST:-}" 2>/dev/null) || refuse "DEPLOY_UNDER_TEST ${DEPLOY_UNDER_TEST:-} does not resolve"
+    case "${target}" in "${root}"/?*) ;; *) refuse "DEPLOY_UNDER_TEST ${target} is not under the work dir ${root}" ;; esac
+fi
+
 fake="${bin}/${name}"
 if [ -e "${fake}" ] || [ -L "${fake}" ]; then
     [ -f "${fake}" ] && [ ! -L "${fake}" ] && [ -x "${fake}" ] || refuse "${fake} is not an executable regular file"

@@ -199,6 +199,15 @@ mutant 'the suite runs as anyone' deploy-test.sh \
 mutant 'the shim fakes go through leaves PATH' deploy-test.sh \
     '/^PATH="\${SCRIPT_DIR}\/test-bin:\${PATH}"$/d' \
     'scripts/test-bin-test.sh failed'
+mutant 'deploy-under-test runs a target outside the work dir' test-bin/.shim \
+    '/refuse "DEPLOY_UNDER_TEST \${target} is not under the work dir/d' \
+    'scripts/test-bin-test.sh failed'
+mutant 'deploy-under-test runs a target that does not resolve' test-bin/.shim \
+    's/ || refuse "DEPLOY_UNDER_TEST \${DEPLOY_UNDER_TEST:-} does not resolve"//' \
+    'scripts/test-bin-test.sh failed'
+mutant 'a name with no fake falls back to a real tool' test-bin/.shim \
+    '/refuse "no fake in \${bin}, and no real tool is listed for this name"/d' \
+    'scripts/test-bin-test.sh failed'
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
