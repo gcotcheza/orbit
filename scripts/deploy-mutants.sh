@@ -53,10 +53,8 @@ if [ $# -gt 0 ]; then
     fi
 fi
 
-JOBS=$(nproc)
-JOBS=$((JOBS - 1))
-[ "${JOBS}" -lt 1 ] && JOBS=1
-[ "${JOBS}" -gt 3 ] && JOBS=3
+# deploy-test.sh holds one lock over its one root, so a second suite at once would refuse.
+JOBS=1
 
 mutant() {
     n=$((n + 1))
@@ -98,6 +96,7 @@ run_mutant() {
     cp -r "${SCRIPT_DIR}" "${dir}/scripts"
     harness="${dir}/scripts/deploy-test.sh"
     [ "${target}" = 'verify.sh' ] && harness="${dir}/scripts/verify-test.sh"
+    [ "${target}" = 'lib/gate/deploy-test-guards.sh' ] && harness="${dir}/scripts/deploy-test-guards-test.sh"
     if [ "${target}" = 'lib/gate/deploy-lib.sh' ]; then
         harness="${dir}/scripts/deploy-lib-test.sh"
         harness_args=("${dir}")
@@ -116,14 +115,13 @@ run_mutant() {
         return
     fi
     # Nothing after the last expected red is read, so the harness is stopped there;
-    # TMPDIR and DEPLOY_TEST_ROOT keep what a stopped one leaves inside this mutant's copy.
+    # TMPDIR keeps what a stopped one leaves inside this mutant's copy.
     log="${dir}/harness.out"
     mkdir -p "${dir}/tmp"
     : >"${log}"
     # setsid: stopping the harness must take the deploy it is running with it,
     # or an orphan writes into a directory this script is already removing.
-    TMPDIR="${dir}/tmp" DEPLOY_TEST_ROOT="${dir}" DEPLOY_SH="${dir}/scripts/deploy.sh" VERIFY_SH="${dir}/scripts/verify.sh" \
-        GATE_LEDGER_LIB="${dir}/scripts/lib/deploy/ledger.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
+    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
         run_capped "${HARNESS_TIMEOUT}" bash -- "${harness}" "${harness_args[@]}" >"${log}" 2>&1 &
     pid=$!
     (
@@ -196,27 +194,63 @@ mutant 'a dirty tree is recorded' lib/deploy/ledger.sh \
 mutant 'the suite runs as anyone' deploy-test.sh \
     '/^\[ "\$(id -u)" -eq 0 \] ||/d' \
     'a run as anyone but root refuses in one line'
-mutant 'the shim fakes go through leaves PATH' deploy-test.sh \
-    '/^PATH="\${SCRIPT_DIR}\/test-bin:\${PATH}"$/d' \
-    'scripts/test-bin-test.sh failed'
-mutant 'deploy-under-test runs a target outside the work dir' test-bin/.shim \
-    '/refuse "DEPLOY_UNDER_TEST \${target} is not under the work dir/d' \
-    'scripts/test-bin-test.sh failed'
-mutant 'deploy-under-test runs a target that does not resolve' test-bin/.shim \
-    's/ || refuse "DEPLOY_UNDER_TEST \${DEPLOY_UNDER_TEST:-} does not resolve"//' \
-    'scripts/test-bin-test.sh failed'
-mutant 'deploy-under-test runs a fake in any other form' test-bin/.shim \
-    's/ || refuse "\${fake} is not the fixed deploy-under-test fake"$//' \
-    'scripts/test-bin-test.sh failed'
-mutant 'a name with no fake falls back to a real tool' test-bin/.shim \
-    '/refuse "no fake in \${bin}, and no real tool is listed for this name"/d' \
-    'scripts/test-bin-test.sh failed'
+mutant 'the suite quietly ignores a caller'"'"'s DEPLOY_SH' deploy-test.sh \
+    '/^\[ -z "\${DEPLOY_SH+x}/d' \
+    "a caller's DEPLOY_SH is refused, never quietly ignored"
+mutant 'the suite runs in a root others can write' deploy-test.sh \
+    's|^mkdir -m 0711 /srv/deploy-test/orbit |mkdir -m 0777 /srv/deploy-test/orbit |' \
+    '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0711'
+mutant 'a case whose scripts/ the app user owns is run' deploy-test.sh \
+    's|^    chmod -R go-w "\${CASE}/scripts" "\${CASE}/bin"$|&\n    /usr/bin/chown -R 65534 "${CASE}/scripts"|' \
+    'REFUSED: root runs nothing another uid owns or can write'
+mutant 'the run guard lets a case another uid can write through' deploy-test.sh \
+    '/^    \[ -z "\${bad}" \] || { fail "REFUSED: root runs nothing/d' \
+    'a case holding a file another uid owns is refused before root runs anything in it'
+mutant 'a run line runs another case'"'"'s deploy.sh' deploy-test.sh \
+    's|/bin/bash /srv/deploy-test/orbit/usage/scripts/deploy.sh|/bin/bash /srv/deploy-test/orbit/deploy/scripts/deploy.sh|' \
+    "a run line names another case's directory"
+mutant 'a case the list does not name is laid' deploy-test-cases.txt \
+    '/^usage$/d' \
+    'the cases laid here and those scripts/deploy-test-cases.txt lists differ'
+mutant 'a root dir of any owner or mode passes' lib/gate/deploy-test-guards.sh \
+    's/ \&\& \[ "\$(\/usr\/bin\/stat -c .%u %a. -- "\$1")" = "0 \$2" \]$//' \
+    'a directory another uid owns is not root'"'"'s' 'a root directory of another mode is not the one asked for' \
+    'a link to a root directory is not one'
+mutant 'a file another uid owns passes the run guard' lib/gate/deploy-test-guards.sh \
+    's/! -user 0 -o //' \
+    'a file another uid owns is named'
+mutant 'a group-writable file passes the run guard' lib/gate/deploy-test-guards.sh \
+    's/ -o -perm \/022//' \
+    'a world-writable root directory is named'
+mutant 'the call-site check never names a mismatch' lib/gate/deploy-test-guards.sh \
+    '/if (seg != cur) printf/d' \
+    'a run line under another case is named'
+mutant 'the case-list check never names a difference' lib/gate/deploy-test-guards.sh \
+    's/| grep -E .\^\[<>\]./| grep -E "^@@"/' \
+    'a case the list does not name is named'
+mutant 'the run guard runs a case whose program seams are unsafe' deploy-test.sh \
+    '/^    \[ "\${bad}" = end \] || { fail "REFUSED: a program seam is unsafe/d' \
+    'a case whose fakes sit where others can write is refused before root runs anything in it'
+for seam in GIT GIT_AS GH HEAVY DOCKER GPG CLOCK MIRROR_GIT; do
+    mutant "deploy_env leaves DEPLOY_${seam} unset" deploy-test.sh \
+        "s/^        DEPLOY_${seam}=/        DEPLOY_${seam}_GONE=/" \
+        'REFUSED: a program seam is unsafe'
+done
+mutant 'an unset seam passes the seam check' lib/gate/deploy-test-guards.sh \
+    "/'') printf '%s is unset/d" \
+    'an unset seam is named'
+mutant 'a seam run by bare name passes the seam check' lib/gate/deploy-test-guards.sh \
+    "/\*) printf '%s runs %s, not an absolute path/d" \
+    'a seam run by bare name is named'
+mutant 'a seam in a dir others can write passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/ -o -perm \/022 \\) -print 2>&1)" \]; then$/ \\) -print 2>\&1)" ]; then/' \
+    'a seam in a dir others can write is named'
+mutant 'a seam in a dir another uid owns passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/-maxdepth 0 \\( ! -user 0 -o /-maxdepth 0 \\( /' \
+    'a seam in a dir another uid owns is named'
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
-mutant 'a copy the app user owns is run' lib/deploy/summary.sh \
-    '/stat -L -c %u "\$f"/d' \
-    'a copy the app user owns refuses before anything runs'
 mutant 'the repository falls back to nothing' lib/deploy/resolve.sh \
     '/FLEET_DEPLOY_REPO is unset/d' \
     'no FLEET_DEPLOY_REPO is refused, never read off the checkout'
@@ -724,12 +758,10 @@ if [ "${n}" -eq 0 ]; then
     exit 1
 fi
 
-# One unmutated run builds the fixture repos every mutant's suite then copies: each
-# fixture commit runs the fleet hook. It must pass, or no mutant's red means anything.
-export DEPLOY_TEST_TEMPLATES="${WORK}/templates"
+# One unmutated run first: each fixture commit runs the fleet hook, and the suite
+# must pass, or no mutant's red means anything.
 mkdir -p "${WORK}/unmutated/tmp"
-if ! TMPDIR="${WORK}/unmutated/tmp" DEPLOY_TEST_ROOT="${WORK}/unmutated" \
-    bash -- "${SCRIPT_DIR}/deploy-test.sh" >"${WORK}/unmutated.out" 2>&1; then
+if ! TMPDIR="${WORK}/unmutated/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" >"${WORK}/unmutated.out" 2>&1; then
     tail -20 "${WORK}/unmutated.out" >&2
     printf 'deploy-mutants: the unmutated suite fails, so no mutant was run\n' >&2
     exit 1

@@ -319,6 +319,7 @@ bash -- "$here/scripts/deploy-lib-test.sh" "$here"
 bash -- "$here/scripts/check-test.sh" "$here"
 
 step 'The deploy script (scripts/deploy-test.sh)'
+bash -- "$here/scripts/deploy-test-guards-test.sh"
 banner_suite "$here/scripts/deploy-test.sh" 'deploy-test: all checks passed'
 banner_suite "$here/scripts/verify-test.sh" 'verify-test: all checks passed'
 

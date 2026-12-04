@@ -1,0 +1,16 @@
+#!/bin/sh
+[ "$1" = '--status' ] && { echo 'free'; exit 0; }
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/heavy.argv"
+printf '%s\n' "${HEAVY_WORK_MAX_WAIT:-unset}" >> "${FAKE_LOG_DIR}/heavy.maxwait"
+[ ! -e "${FAKE_LOG_DIR}/prejob-main" ] || git -C "${FAKE_LOG_DIR}/origin.git" update-ref refs/heads/main "$(cat "${FAKE_LOG_DIR}/prejob-main")"
+[ ! -e "${FAKE_LOG_DIR}/heavy-dirties" ] || : >"${DEPLOY_ROOT}/half-written.txt"
+if [ -e "${FAKE_LOG_DIR}/heavy-giveup" ]; then
+    echo "heavy-work: waited ${HEAVY_WORK_MAX_WAIT}s for the lock, giving up on '$1'" >&2
+    exit 75
+fi
+[ ! -e "${FAKE_LOG_DIR}/slot-at" ] || cp -- "${FAKE_LOG_DIR}/slot-at" "${FAKE_LOG_DIR}/now"
+[ ! -e /proc/self/fd/8 ] || echo 'fd 8 open' >> "${FAKE_LOG_DIR}/lock-fd"
+shift
+[ "$1" = '--' ] && shift
+# Like the real heavy-work: the job is deploy.sh's own argv.
+"$@"

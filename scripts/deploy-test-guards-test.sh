@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Guards scripts/lib/gate/deploy-test-guards.sh, the checks deploy-test.sh makes before root
+# runs anything under /srv/deploy-test/orbit, and runs them over deploy-test.sh itself.
+#
+#   bash scripts/deploy-test-guards-test.sh      as root or any other user
+set -uo pipefail
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=scripts/lib/gate/deploy-test-guards.sh
+. "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
+T="$(mktemp -d "${TMPDIR:-/tmp}/deploy-test-guards.XXXXXXXX")" || exit 1
+trap 'rm -rf -- "${T:?}"' EXIT
+
+fails=0
+pass() { printf 'ok   %s\n' "$*"; }
+fail() { printf 'FAIL %s\n' "$*" >&2; fails=$((fails + 1)); }
+equals() {
+    if [ "$2" = "$3" ]; then pass "$1 is [$3]"; else fail "$1 is [$2], expected [$3]"; fi
+}
+yes_no() { if "$@"; then echo yes; else echo no; fi; }
+
+mkdir "${T}/other"
+[ "$(id -u)" -ne 0 ] || /usr/bin/chown 65534 "${T}/other"
+ln -s / "${T}/link"
+equals 'the root directory, 755, is root'"'"'s' "$(yes_no dt_dir_is_roots / 755)" yes
+equals 'a root directory of another mode is not the one asked for' "$(yes_no dt_dir_is_roots / 700)" no
+equals 'a directory another uid owns is not root'"'"'s' "$(yes_no dt_dir_is_roots "${T}/other" 755)" no
+equals 'a link to a root directory is not one' "$(yes_no dt_dir_is_roots "${T}/link" 755)" no
+
+: >"${T}/other-file"
+[ "$(id -u)" -ne 0 ] || /usr/bin/chown 65534 "${T}/other-file"
+equals 'a root-owned file writable by root alone is not named' "$(dt_not_roots_alone /bin/bash)" ''
+equals 'a file another uid owns is named' "$(dt_not_roots_alone /bin/bash "${T}/other-file")" "${T}/other-file"
+equals 'a world-writable root directory is named' "$(dt_not_roots_alone /tmp)" '/tmp'
+
+printf '%s\n' 'fixture alpha' \
+    'OUT="$(deploy_env; PATH=/srv/deploy-test/orbit/alpha/bin:/usr/bin \' \
+    '    /bin/bash /srv/deploy-test/orbit/alpha/scripts/deploy.sh 2>&1)"' \
+    'fixture beta' \
+    '    /bin/bash /srv/deploy-test/orbit/alpha/scripts/deploy.sh' >"${T}/suite"
+equals 'a run line under another case is named' "$(dt_call_sites "${T}/suite")" 'line 5 runs under alpha, but its case is beta'
+printf '%s\n' '# cases' 'alpha' '-gone' >"${T}/list"
+equals 'a case the list does not name is named' "$(dt_case_list "${T}/suite" "${T}/list")" '< beta'
+
+seams_with() { (for kv in "$@"; do export "${kv?}"; done; dt_program_seams); }
+SAFE=(DEPLOY_GIT='/usr/bin/git -C /x' DEPLOY_GIT_AS=/usr/bin/a DEPLOY_GH=/usr/bin/a DEPLOY_HEAVY=/usr/bin/a
+    DEPLOY_DOCKER=/usr/bin/a DEPLOY_GPG=/usr/bin/a DEPLOY_CLOCK=/usr/bin/a DEPLOY_MIRROR_GIT=/usr/bin/a)
+equals 'seams in a root dir no one else can write are not named' "$(seams_with "${SAFE[@]}")" ''
+equals 'an unset seam is named' "$(seams_with "${SAFE[@]:1}")" 'DEPLOY_GIT is unset'
+equals 'a seam run by bare name is named' "$(seams_with "${SAFE[@]}" 'DEPLOY_GIT=git -C /x')" \
+    'DEPLOY_GIT runs git, not an absolute path'
+equals 'a seam in a dir others can write is named' "$(seams_with "${SAFE[@]}" DEPLOY_GH=/tmp/gh)" \
+    "DEPLOY_GH runs /tmp/gh, in a dir that is not root's alone"
+equals 'a seam in a dir another uid owns is named' "$(seams_with "${SAFE[@]}" "DEPLOY_DOCKER=${T}/other/docker")" \
+    "DEPLOY_DOCKER runs ${T}/other/docker, in a dir that is not root's alone"
+
+sed -n '/^deploy_env() {$/,/^}$/p' "${SCRIPT_DIR}/deploy-test.sh" >"${T}/deploy-env.sh"
+equals 'deploy_env as deploy-test.sh writes it leaves no program seam unsafe' "$(
+    # shellcheck source=/dev/null
+    . "${T}/deploy-env.sh"
+    # shellcheck disable=SC2034 # read by deploy_env
+    BREACH_LOG=x ROOT=/x CASE=/x BIN=/usr/bin MERGE_SHA=x LEDGER=x LOGS=x CASE_GIT='' MIRROR_GIT=''
+    deploy_env && dt_program_seams && echo end
+)" end
+
+equals 'deploy_env closes the lock fd before deploy.sh inherits it' "$(
+    exec 9>"${T}/lock"
+    # shellcheck source=/dev/null
+    . "${T}/deploy-env.sh"
+    # shellcheck disable=SC2034 # read by deploy_env
+    BREACH_LOG=x ROOT=/x CASE=/x BIN=/usr/bin MERGE_SHA=x LEDGER=x LOGS=x CASE_GIT='' MIRROR_GIT=''
+    deploy_env && /bin/sh -c 'if [ -e /proc/self/fd/9 ]; then echo open; else echo closed; fi'
+)" closed
+equals 'every runuser child of deploy-test.sh closes the lock fd' \
+    "$(grep -n 'runuser ' "${SCRIPT_DIR}/deploy-test.sh" | grep -vF '9>&-')" ''
+
+sed -n -e '/^refuse() /p' -e '/^wipe_root() {$/,/^}$/p' -e '/^lay_deny_control() {$/,/^}$/p' \
+    "${SCRIPT_DIR}/deploy-test.sh" >"${T}/root-steps.sh"
+# dt_dir_is_roots rc, function: runs it with rm, mkdir and install recording their argv in ${T}/argv instead.
+root_step() { (
+    # shellcheck source=/dev/null
+    . "${T}/root-steps.sh"
+    : >"${T}/argv"
+    dir_rc=$1
+    dt_dir_is_roots() { return "${dir_rc}"; }
+    rm() { printf 'rm %s\n' "$*" >>"${T}/argv"; }
+    mkdir() { printf 'mkdir %s\n' "$*" >>"${T}/argv"; }
+    install() { printf 'install %s\n' "$*" >>"${T}/argv"; }
+    # shellcheck disable=SC2034 # read by lay_deny_control
+    FAKES=/committed
+    ("$2") 2>&1
+    printf 'rc=%s\n' "$?"
+); }
+# shellcheck disable=SC2016 # the hint names the command, unexpanded
+WIPE_HINT='count it with `find /srv/deploy-test/orbit | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says'
+equals 'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery' "$(root_step 1 wipe_root)" \
+    "deploy-test: REFUSED: /srv/deploy-test/orbit or its parent is no longer root's alone, so it is left for a person: ${WIPE_HINT}"$'\n''rc=1'
+equals 'and it removes nothing' "$(cat "${T}/argv")" ''
+root_step 0 wipe_root >/dev/null
+equals 'a root that is root'"'"'s alone is removed by its literal path' "$(cat "${T}/argv")" 'rm -rf /srv/deploy-test/orbit'
+equals 'lay_deny_control refuses a deny-control dir that is not root 0700' "$(root_step 1 lay_deny_control | tail -2)" \
+    'deploy-test: REFUSED: /srv/deploy-test/deny-control is not a real directory, root-owned and mode 0700'$'\n''rc=1'
+equals 'and lays no target' "$(grep -c '^install ' "${T}/argv")" 0
+if [ ! -e /srv/deploy-test/deny-control/orbit-target.sh ]; then
+    root_step 0 lay_deny_control >/dev/null
+    equals 'a missing target is laid from the committed copy, root 0755' "$(grep '^install ' "${T}/argv")" \
+        'install -o root -g root -m 0755 /committed/deny-control/target.sh /srv/deploy-test/deny-control/orbit-target.sh'
+else
+    printf 'skip a missing target is laid: this user sees one at /srv/deploy-test/deny-control/orbit-target.sh\n'
+fi
+
+equals 'every run line in deploy-test.sh is under its own case' "$(dt_call_sites "${SCRIPT_DIR}/deploy-test.sh")" ''
+equals 'deploy-test.sh lays exactly the cases its list names' \
+    "$(dt_case_list "${SCRIPT_DIR}/deploy-test.sh" "${SCRIPT_DIR}/deploy-test-cases.txt")" ''
+
+if [ "${fails}" -eq 0 ]; then
+    printf '\ndeploy-test-guards-test: all checks passed\n'
+    exit 0
+fi
+printf '\ndeploy-test-guards-test: %s check(s) failed\n' "${fails}" >&2
+exit 1

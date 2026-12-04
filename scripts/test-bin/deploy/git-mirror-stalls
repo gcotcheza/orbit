@@ -1,0 +1,4 @@
+#!/bin/sh
+# The mirror's git runs under env -i, so it stalls on its fetch by name, not by variable.
+case " $* " in *' fetch '*) exec sleep 600 >/dev/null 2>&1 ;; esac
+exec git "$@"

@@ -1,0 +1,17 @@
+#!/bin/sh
+# The fixture tree is root-owned, so the count is faked from call FAKE_ROOT_OWNED_FROM on, telling the
+# mid-deploy repair from the before-anything proof; the -exec arm (the repair) turns the reporting off.
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/find.argv"
+case " $* " in
+    *' -exec '*) : >"${FAKE_LOG_DIR}/repaired"; exit 0 ;;
+esac
+calls=$(( $(cat "${FAKE_LOG_DIR}/find.calls" 2>/dev/null || echo 0) + 1 ))
+printf '%s' "${calls}" > "${FAKE_LOG_DIR}/find.calls"
+[ -f "${FAKE_LOG_DIR}/repaired" ] && exit 0
+[ "${calls}" -ge "${FAKE_ROOT_OWNED_FROM:-1}" ] || exit 0
+i=1
+while [ "$i" -le "${FAKE_ROOT_OWNED:-0}" ]; do
+    printf 'root-owned-%s\n' "$i"
+    i=$((i + 1))
+done
+exit 0

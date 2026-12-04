@@ -257,15 +257,15 @@ contains 'and so is a scratch root named through a symlink' \
     "$(work_dir "${WORK}/scratch-link" "${SCRATCH}/loose")" 'REFUSED:'
 
 # Each caller asks the helper; a fake mktemp records where it was asked and stops the script there.
-cp "${SCRIPTS}/deploy-mutants.sh" "${SCRIPTS}/deploy-test.sh" "${SCRIPTS}/e2e-gate-test.sh" "${LANE_TREE}/scripts/"
+cp "${SCRIPTS}/deploy-mutants.sh" "${SCRIPTS}/e2e-gate-test.sh" "${LANE_TREE}/scripts/"
 cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${LANE_TREE}/scripts/lib/gate/"
 printf 'DEPLOY_LIB=%s/no-lib\ndeploy_lib_ready() { :; }\n' "${WORK}" >"${LANE_TREE}/scripts/lib/gate/deploy-lib.sh"
 : >"${LANE_TREE}/scripts/lib/gate/run-capped.sh"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "${WORK}/mktemp.argv" >"${WORK}/fake-bin/mktemp"
 chmod 755 "${WORK}/fake-bin/mktemp"
-for harness in deploy-mutants deploy-test e2e-gate-test; do
+for harness in deploy-mutants e2e-gate-test; do
     : >"${WORK}/mktemp.argv"
-    env -u DEPLOY_TEST_ROOT PATH="${WORK}/fake-bin:${PATH}" bash -- "${LANE_TREE}/scripts/${harness}.sh" >/dev/null 2>&1
+    env PATH="${WORK}/fake-bin:${PATH}" bash -- "${LANE_TREE}/scripts/${harness}.sh" >/dev/null 2>&1
     equals "${harness}.sh makes its work dir in the tree's lane" \
         "$(cat "${WORK}/mktemp.argv")" "-d ${SCRATCH}/lane/orbit-${harness}.XXXXXXXX"
 done
