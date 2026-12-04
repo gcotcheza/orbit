@@ -75,6 +75,8 @@ equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
 equals 'and a slot turns that stop into the 255 that stops xargs' \
     "$(grep -cE '^    \[ "\$\{rc\}" -eq '"${MUTANT_STOP}"' \] && exit 255$' "${MUT}")" 1
+equals 'and the watcher stops a run by its session, never by a kill of its own' \
+    "$(grep -cE '^            all_red "\$\{log\}" "\$@" && \{ run_capped_stop "\$\{pid\}"; break; \}$' "${MUT}"):$(grep -c 'kill -- -' "${MUT}")" 1:0
 printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"%s"\n[ "$1" = 2 ] && exit 255\nexit 0\n' "${WORK}/ran" >"${WORK}/slot"
 printf '1\n2\n3\n' | xargs -P 1 -I{} /bin/sh "${WORK}/slot" {} 2>/dev/null
 equals 'and xargs starts no worker after a 255' "$(paste -sd' ' "${WORK}/ran")" '1 2'

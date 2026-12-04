@@ -117,7 +117,7 @@ run_mutant() {
     pid=$!
     (
         while kill -0 "${pid}" 2>/dev/null; do
-            all_red "${log}" "$@" && { kill -- -"${pid}" 2>/dev/null; break; }
+            all_red "${log}" "$@" && { run_capped_stop "${pid}"; break; }
             sleep 0.3
         done
     ) &
