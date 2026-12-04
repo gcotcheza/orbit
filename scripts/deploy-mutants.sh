@@ -85,21 +85,15 @@ run_mutant() {
     dir="${WORK}/${n}"
     mkdir -p "${dir}"
     cp -r "${SCRIPT_DIR}" "${dir}/scripts"
-    harness="${dir}/scripts/deploy-test.sh"
-    [ "${target}" = 'verify.sh' ] && harness="${dir}/scripts/verify-test.sh"
-    [ "${target}" = 'lib/gate/deploy-test-guards.sh' ] && harness="${dir}/scripts/deploy-test-guards-test.sh"
-    [ -z "${GUARDS_HARNESS:-}" ] || harness="${dir}/scripts/deploy-test-guards-test.sh"
-    if [ "${target}" = 'lib/gate/deploy-lib.sh' ]; then
-        harness="${dir}/scripts/deploy-lib-test.sh"
-        harness_args=("${dir}")
-    elif [ "${target}" = 'check.sh' ] && [ -z "${DEPLOY_TEST_HARNESS:-}" ]; then
-        harness="${dir}/scripts/check-test.sh"
-        harness_args=("${dir}")
-    else
-        # Laid where fleet-deploy lays it, so a mutant can break the lib there.
-        mkdir -p "${dir}/scripts/lib/deploy"
-        cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
-    fi
+    harness="${dir}/scripts/$(mutant_harness "${target}")"
+    case ${harness##*/} in
+        deploy-lib-test.sh | check-test.sh) harness_args=("${dir}") ;;
+        *)
+            # Laid where fleet-deploy lays it, so a mutant can break the lib there.
+            mkdir -p "${dir}/scripts/lib/deploy"
+            cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
+            ;;
+    esac
     sed -i "${expr}" "${dir}/scripts/${target}" || { printf 'BROKEN %s: sed failed\n' "${name}"; missed=$((missed + 1)); return; }
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step

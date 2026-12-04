@@ -91,21 +91,39 @@ equals 'a missing log says so, not that the wipe never ran' "$(mutant_left_root_
     "its log: missing, ${WORK}/no-such.log"
 
 MUT="${SCRIPTS}/deploy-mutants.sh"
-# A check.sh mutant is scored by check-test.sh unless deploy_test_mutant routes it; its named check must live there.
-routed() { # <helper> -> each of its check.sh mutants: <found in deploy-test.sh>/<found in check-test.sh>
-    awk -v h="$1" -v q="'" '$0 ~ ("^" h " " q "[^" q "]*" q " check[.]sh ") { f = 1; next }
-        f && $0 ~ ("^    " q ".*" q "$") { print; f = 0 }' "${MUT}" \
-        | sed -e "s/^    '//" -e "s/'\$//" -e 's/^check\.sh /$(basename "${gate}") /' \
-        | while IFS= read -r check; do
-            printf '%s/%s ' "$(grep -cF -- "${check}" "${SCRIPTS}/deploy-test.sh")" "$(grep -cF -- "${check}" "${SCRIPTS}/check-test.sh")"
+# The real list, run through stubs: per named check, how often its own suite and the other four print it.
+# A gate loop names "$(basename "${gate}") ..." where a mutant names "check.sh ...", so both spellings count.
+scored() { (
+    # shellcheck disable=SC2329 # the list below calls them
+    mutant() {
+        local target=$2 suite check spelt n own other
+        shift 3
+        suite=$(mutant_harness "${target}")
+        for check in "$@"; do
+            spelt=$(printf '%s' "${check}" | sed 's/^\(check\|e2e\)\.sh /$(basename "${gate}") /')
+            own=0 other=0
+            for s in deploy-test.sh check-test.sh verify-test.sh deploy-test-guards-test.sh deploy-lib-test.sh; do
+                n=$(($(grep -cF -- "${check}" "${SCRIPTS}/${s}") + $(grep -cF -- "${spelt}" "${SCRIPTS}/${s}")))
+                if [ "${s}" = "${suite}" ]; then own=${n}; else other=$((other + n)); fi
+            done
+            printf '%s\t%s\t%s\t%s\t%s\n' "${own}" "${other}" "${suite}" "${target}" "${check}"
         done
-}
-equals 'and runs each check.sh mutant whose check is in deploy-test.sh there, not in check-test.sh' \
-    "$(routed deploy_test_mutant)" '1/0 1/0 1/0 1/0 '
-equals 'and leaves no check.sh mutant under check-test.sh naming a deploy-test.sh check' \
-    "$(routed mutant | grep -o '[1-9][0-9]*/0' | wc -l)" 0
-equals 'and routes deploy_test_mutant past check-test.sh' \
-    "$(grep -cxF "    elif [ \"\${target}\" = 'check.sh' ] && [ -z \"\${DEPLOY_TEST_HARNESS:-}\" ]; then" "${MUT}")" 1
+    }
+    # shellcheck disable=SC2329
+    guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
+    # shellcheck disable=SC2329
+    deploy_test_mutant() { DEPLOY_TEST_HARNESS=1 mutant "$@"; }
+    eval "$(awk '/^(mutant|guards_mutant|deploy_test_mutant) /{ s = 1 } /^if \[ -n "\$\{ONLY\}" \]; then$/{ exit } s' "${MUT}")"
+); }
+scored >"${WORK}/scored.tsv"
+equals 'every mutant in the list is read, one row or more each' \
+    "$(($(wc -l <"${WORK}/scored.tsv") >= $(grep -cE '^ *(mutant|guards_mutant|deploy_test_mutant) ' "${MUT}")))" 1
+equals 'no mutant is scored by a suite that lacks its named check while another suite has it' \
+    "$(awk -F'\t' '$1 == 0 && $2 > 0 { print $3 ": " $5 }' "${WORK}/scored.tsv")" ''
+equals 'the check gate'"'"'s four ledger mutants are scored by deploy-test.sh, which prints their checks' \
+    "$(awk -F'\t' '$4 == "check.sh" && $3 == "deploy-test.sh" && $1 > 0' "${WORK}/scored.tsv" | wc -l)" 4
+equals 'and run_mutant takes its suite from mutant_harness' \
+    "$(grep -cxF '    harness="${dir}/scripts/$(mutant_harness "${target}")"' "${MUT}")" 1
 equals 'deploy-mutants.sh checks the literal run root before each mutant' \
     "$(grep -cxF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"' "${MUT}")" 1
 equals 'and after it, quoting the run when its root was left' \
