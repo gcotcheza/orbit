@@ -397,18 +397,25 @@ fleet_refused 'privileged' priv '.services.app.privileged = true' 'compose app s
 fleet_refused 'cap_add' cap '.services.app.cap_add = ["SYS_ADMIN"]' 'compose app sets cap_add, which'
 fleet_refused 'build.ssh' ssh '.services.app.build.ssh = ["default"]' 'compose app sets build.ssh, which'
 fleet_refused 'build.entitlements' ent '.services.web.build.entitlements = ["network.host"]' 'compose web sets build.entitlements, which'
-fleet_refused 'an env_file outside the clone' envfile '.services.app.env_file = [{"path": "/etc/hostname", "required": true}]' 'compose app: env_file reaches outside'
+fleet_refused 'an env_file outside root'"'"'s copies' envfile '.services.app.env_file = [{"path": "/etc/hostname", "required": true}]' 'compose app: env_file reaches outside'
 fleet_refused 'a top-level secret file' secret '.secrets = {"s": {"file": "/etc/hostname"}}' 'compose secret s: file reaches outside'
 fleet_refused 'a volume with driver_opts' drvopts '.volumes = {"v": {"driver_opts": {"type": "none", "o": "bind", "device": "/"}}}' 'compose volume v sets driver_opts, which'
 fleet_refused 'an external network' extnet '.networks.n = {"name": "bridge", "external": true}' 'compose network n sets external (not on the shared list), which'
 fleet_refused 'a bind in the lane folder outside its docker copies' lanebind \
     '.services.web.volumes += [{"type": "bind", "source": "'"${RC}"'/bare.git", "target": "/x"}]' 'compose web: volumes reaches outside'
+fleet_refused 'a bind of a path inside the clone' clonesub \
+    '.services.app.volumes += [{"type": "bind", "source": "'"${RC}"'/repo/storage", "target": "/x"}]' 'compose app: volumes reaches outside'
+fleet_refused 'an env_file inside the clone' cloneenv \
+    '.services.app.env_file = [{"path": "'"${RC}"'/repo/.env", "required": true}]' 'compose app: env_file reaches outside'
 (unset FLEET_COMPOSE_POLICY; fleet_checked fleet-good.json)
 check 'fleet policy: an unloaded policy is refused' test $? -ne 0
 check 'fleet policy: and the refusal for an unloaded policy says why' grep -qF 'the fleet compose policy is not loaded' "${RES}/err"
 fleet_checked empty.json
 check 'resolved: an empty compose config is refused' test $? -ne 0
 check 'resolved: and that refusal says why' grep -qF "compose config failed or printed nothing for ${RC}" "${RES}/err"
+e2e_lane_fleet_policy_ok "${RC}" "${RC}/repo" orbit-e2e "${RENV}" '' 2>"${RES}/err"
+check 'fleet policy: an empty config, passed to the policy on its own, is refused' test $? -ne 0
+check 'fleet policy: and that refusal says why' grep -qF "compose config printed nothing for ${RC}" "${RES}/err"
 fleet_checked fleet-good.json false
 check 'resolved: a failed compose config is refused, though its output would pass' test $? -ne 0
 

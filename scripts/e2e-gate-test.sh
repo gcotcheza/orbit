@@ -77,7 +77,7 @@ docker() {
             [ -z "${FAKE_PASS:-}" ] || return 0
             return 1 ;;
         # A lane's resolved config, as compose prints it: root's copies one level above --project-directory.
-        *' config --format json '*)
+        *' --profile * config --no-env-resolution --format json '*)
             local a p='' d='' n=''
             for a in "$@"; do [ "${p}" = --project-directory ] && d=${a%/repo}; [ "${p}" = -p ] && n=$a; p=$a; done
             printf '{"name":"%s","services":{"app":{"build":{"context":"%s/docker/app","dockerfile":"Dockerfile"}},"web":{"build":{"context":"%s/docker/web","dockerfile":"Dockerfile"},"volumes":[{"type":"bind","source":"%s/docker/web/nginx.conf","target":"/etc/nginx/nginx.conf"}]}}}\n' "${n}" "${d}" "${d}" "${d}" ;;
@@ -257,7 +257,7 @@ equals '7 with compose up not run again' "$(grep -c ' up -d --wait' "${FAKE_DIR}
 new_root_case lane-pass
 FAKE_UP_EXIT=0 run_args -- 'a b' --c
 equals '7 a clean pass returns 0' "${rc}" '0'
-equals "7 the lane read compose's resolved config before building" "$(grep -c ' config --format json$' "${FAKE_DIR}/docker.argv")" '1'
+equals "7 the lane read compose's resolved config before building" "$(grep -c ' --profile [*] config --no-env-resolution --format json$' "${FAKE_DIR}/docker.argv")" '1'
 equals '7 with the arguments passed through unchanged' "$(grep -c "^bash|--|${LANES}/$(lane_name)/scripts/e2e.sh|--|a b|--c|\$" "${FAKE_DIR}/up-cmdline")" '1'
 equals '7 and removes the lane' "$(ls -A "${LANES}")" ''
 
