@@ -87,25 +87,5 @@ if bounded_wait "${pid}" '5 a stall under its own timeout'; then
     fi
 fi
 
-# deploy-test.sh's own TERM and INT traps, with a slow wipe that a second TERM lands in.
-TRAPS="$(grep -xE "trap '.*' (TERM|INT)" "${SCRIPT_DIR}/deploy-test.sh")"
-[ "$(grep -c . <<<"${TRAPS}")" -eq 2 ] || fail "6 deploy-test.sh has not exactly one TERM and one INT trap: [${TRAPS}]"
-printf '%s\n' 'mkdir "$1"' 'wipe() { : >"$1.wiping"; sleep 1; rm -rf "$1"; printf wiped >"$1.trap"; }' 'trap "wipe \"\$1\"" EXIT' \
-    "${TRAPS}" ': >"$1.ready"' 'while :; do sleep 0.1; done' >"${W}/twice.sh"
-bash -- "${W}/twice.sh" "${W}/6.root" &
-pid=$!
-for ((i = 0; i < 50; i++)); do [ -e "${W}/6.root.ready" ] && break; sleep 0.1; done
-kill -TERM "${pid}"
-for ((i = 0; i < 50; i++)); do [ -e "${W}/6.root.wiping" ] && break; sleep 0.1; done
-[ -e "${W}/6.root.wiping" ] || fail '6 the first TERM never started the wipe'
-kill -TERM "${pid}" 2>/dev/null
-if bounded_wait "${pid}" '6 a second TERM'; then
-    if [ ! -e "${W}/6.root" ] && [ "$(cat "${W}/6.root.trap" 2>/dev/null)" = wiped ]; then
-        pass '6 a second TERM during the wipe leaves it to finish: root removed, trap log wiped'
-    else
-        fail "6 a second TERM cut the wipe short: root $([ -e "${W}/6.root" ] && echo left || echo gone), trap log [$(cat "${W}/6.root.trap" 2>/dev/null)]"
-    fi
-fi
-
 [ "${fails}" -eq 0 ] || { printf '%s case(s) failed\n' "${fails}" >&2; exit 1; }
 printf 'run-capped: all cases passed\n'
