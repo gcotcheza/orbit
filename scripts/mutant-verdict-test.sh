@@ -68,9 +68,21 @@ equals 'a root another run holds under the lock, then removes, is waited for, no
     "$(mutant_root_absent "${ROOT}" "${LOCK}" x; printf 'rc=%s' "$?")" 'rc=0'
 wait "${holder}"
 
+{ seq -f 'ok   %g' 1 50; printf 'deploy-test: removing /srv/deploy-test/orbit, 8595 entries\nrm: cannot remove x\n'; } >"${WORK}/left.log"
+OUT="$(mutant_left_root_log "${WORK}/left.log")"
+equals 'a left root quotes the run'"'"'s wipe line' "$(head -n 1 <<<"${OUT}")" \
+    'its wipe line: deploy-test: removing /srv/deploy-test/orbit, 8595 entries'
+equals 'and its last 40 lines, ending where the run ended' "$(sed -n '3p;$p' <<<"${OUT}" | paste -sd'|')" 'ok   13|rm: cannot remove x'
+printf 'ok   a check\n' >"${WORK}/nowipe.log"
+equals 'a run that never wiped says so' "$(mutant_left_root_log "${WORK}/nowipe.log" | head -n 1)" \
+    'its wipe line: none, so wipe_root never printed'
+
 MUT="${SCRIPTS}/deploy-mutants.sh"
-equals 'deploy-mutants.sh checks the literal run root before and after each mutant' \
-    "$(grep -cE '^    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit\.lock "(before|after) mutation \$\{n\}, \$\{name\}" \|\| exit "\$\{MUTANT_STOP\}"$' "${MUT}")" 2
+equals 'deploy-mutants.sh checks the literal run root before each mutant' \
+    "$(grep -cxF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"' "${MUT}")" 1
+equals 'and after it, quoting the run when its root was left' \
+    "$(grep -A1 -xF '    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" \' "${MUT}" | tail -n 1)" \
+    '        || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
 equals 'and a slot turns that stop into the 255 that stops xargs' \

@@ -55,3 +55,12 @@ mutant_root_absent() { # <literal run root> <its lock file> <when>
     printf 'STOPPED %s: %s exists, and every later deploy-test.sh run would refuse on it; count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says\n' "$3" "$1" "$1"
     return "${MUTANT_STOP}"
 }
+
+# The harness log dies with the work dir, so a left root's only trace is what this prints.
+mutant_left_root_log() { # <harness log>
+    local wipe
+    wipe="$(grep -E '^deploy-test: (removing|REFUSED)' "$1")"
+    printf 'its wipe line: %s\n' "${wipe:-none, so wipe_root never printed}"
+    printf 'its last 40 lines:\n'
+    tail -n 40 "$1"
+}

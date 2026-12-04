@@ -126,7 +126,8 @@ run_mutant() {
     rc=$?
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
-    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}" \
+        || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }
     if run_capped_timed_out "${rc}" && ! all_red "${log}" "$@"; then
         printf 'BROKEN %s: timed out after %ss\n' "${name}" "${HARNESS_TIMEOUT}"
         missed=$((missed + 1))
