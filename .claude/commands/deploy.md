@@ -44,7 +44,7 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
 | `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
-| `GATED … ci and e2e both green` | owed with no `.fleet/test-scope` or any path outside its `docs`/`non-ui` lines; `NOT GATED` prints the recipe above and stops |
+| `GATED … ci and e2e both green` | owed if no `.fleet/test-scope`, or a path outside its `docs`/`non-ui` lines; `NOT GATED` prints the recipe above and stops |
 | `PRE-FLIGHT load … available …` | never refuses |
 | `STEP 0 baseline recorded` | bundle hash, start times |
 | `STEP 1 rollback target <sha>` | the sha to go back to |
@@ -64,7 +64,7 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 
 1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop.
 2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
-3. Re-run the battery: the first block, then, if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
+3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
 (
@@ -159,7 +159,7 @@ git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm 
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
-The count must print `0`. Record the rollback: the first block, then, if it printed nothing, the second:
+The count must print `0`. Record the rollback: the first block, then, only if it printed nothing, the second:
 
 ```bash
 (
