@@ -24,11 +24,12 @@ else
 fi
 trap 'rm -rf "${WORK:?}"' EXIT
 
-PIN_OUT=$(grep -rlE 'test-bin|FAKE_BIN' "${SCRIPT_DIR}/.." --exclude-dir=.git --exclude-dir=vendor \
-    --exclude-dir=node_modules --exclude-dir=storage --exclude-dir=build 2>/dev/null \
-    | sed "s|^${SCRIPT_DIR}/\.\./||" \
-    | grep -vxE 'scripts/deploy-test\.sh|scripts/test-bin-test\.sh|scripts/test-bin/.*|docs/DECISIONS\.md')
-equals 'test-bin and FAKE_BIN are named only by deploy-test.sh, the shim, its test and its decision' "${PIN_OUT}" ''
+PIN_ALL=$(grep -rlE 'test-bin|FAKE_BIN' "${SCRIPT_DIR}/.." --exclude-dir=.git --exclude-dir=vendor \
+    --exclude-dir=node_modules --exclude-dir=storage 2>/dev/null | sed "s|^${SCRIPT_DIR}/\.\./||")
+equals 'the pin sees deploy-test.sh and the shim, so it is reading the tree' \
+    "$(grep -cxE 'scripts/deploy-test\.sh|scripts/test-bin/\.shim' <<<"${PIN_ALL}")" '2'
+PIN_OUT=$(grep -vxE 'scripts/deploy-(test|mutants)\.sh|scripts/test-bin-test\.sh|scripts/test-bin/.*|docs/DECISIONS\.md' <<<"${PIN_ALL}")
+equals 'test-bin and FAKE_BIN are named only by deploy-test.sh, its mutants, the shim, its test and its decision' "${PIN_OUT}" ''
 equals 'deploy-test.sh puts test-bin on PATH in one top-level line, and the fake dir nowhere' \
     "$(grep -cE '^[[:space:]]*PATH=.*test-bin' "${SCRIPT_DIR}/deploy-test.sh"):$(grep -cxF 'PATH="${SCRIPT_DIR}/test-bin:${PATH}"' "${SCRIPT_DIR}/deploy-test.sh"):$(grep -cE 'PATH="?[$]\{BIN\}' "${SCRIPT_DIR}/deploy-test.sh")" '1:1:0'
 equals 'and this test puts nothing on PATH' "$(grep -cE '^[[:space:]]*PATH=' "${SCRIPT_DIR}/test-bin-test.sh")" '0'
@@ -50,6 +51,11 @@ equals 'a group-writable FAKE_BIN is refused' "${RUN_RC}:${OUT}" \
 OUT=$(env FAKE_BIN="${T}/bin" FAKE_BIN_ROOT="${T}" "${SHIM_DIR}/find" "${T}/bin" -maxdepth 0 2>&1); RUN_RC=$?
 equals 'a FAKE_BIN_ROOT that is not a deploy-test work dir is refused' "${RUN_RC}:${OUT}" \
     "126:test-bin: REFUSED: find: FAKE_BIN_ROOT ${T} is not a deploy-test work dir"
+LOOK="${T}/orbit-deploy-test.abcdefgh"
+mkdir -m 755 "${LOOK}" "${LOOK}/bin"
+OUT=$(env FAKE_BIN="${LOOK}/bin" FAKE_BIN_ROOT="${LOOK}" "${SHIM_DIR}/find" "${T}/bin" -maxdepth 0 2>&1); RUN_RC=$?
+equals 'a look-alike work dir that is not 700 is refused' "${RUN_RC}:${OUT}" \
+    "126:test-bin: REFUSED: find: FAKE_BIN_ROOT ${LOOK} is not a 700 dir owned by uid $(id -u), as mktemp makes it"
 if [ "$(id -u)" -eq 0 ]; then
     mkdir -m 755 "${T}/other-owner"
     /usr/bin/chown 65534 "${T}/other-owner"
@@ -61,8 +67,22 @@ ln -s -- "${SHIM_DIR}/.shim" "${T}/names/true"
 shim_run "${T}/bin" "${T}/names/true"
 equals 'a name with no fake and no listed real tool is refused' "${RUN_RC}:${OUT}" \
     "126:test-bin: REFUSED: true: no fake in ${T}/bin, and no real tool is listed for this name"
-shim_run "${T}" "${SHIM_DIR}/chown" --version
-contains 'a listed name with no fake reaches the real tool' "${RUN_RC}:${OUT}" '0:chown'
+LINKS='chown curl docker find gh git-as git-stalls gpg heavy-work'
+FALLBACK='chown find'
+equals 'test-bin links exactly these names to the shim' \
+    "$(for f in "${SHIM_DIR}"/*; do printf '%s>%s ' "${f##*/}" "$(readlink -- "${f}")"; done)" \
+    "$(for n in ${LINKS}; do printf '%s>.shim ' "${n}"; done)"
+equals 'and the shim lets exactly these reach a real tool' \
+    "$(grep -cxF "    ${FALLBACK// /|}) ;;" "${SHIM_DIR}/.shim")" '1'
+mkdir -m 755 "${T}/empty"
+for n in ${LINKS}; do
+    OUT=$(env PATH=/nonexistent FAKE_BIN="${T}/empty" FAKE_BIN_ROOT="${WORK}" "${SHIM_DIR}/${n}" --version 2>&1); RUN_RC=$?
+    case " ${FALLBACK} " in
+        *" ${n} "*) contains "${n} with no fake reaches the real tool" "${RUN_RC}:${OUT}" "0:${n} " ;;
+        *) equals "${n} with no fake is refused, never the real tool" "${RUN_RC}:${OUT}" \
+            "126:test-bin: REFUSED: ${n}: no fake in ${T}/empty, and no real tool is listed for this name" ;;
+    esac
+done
 ln -s -- /usr/bin/true "${T}/bin/curl"
 shim_run "${T}/bin" "${SHIM_DIR}/curl" --version
 equals 'a fake that is a symlink is refused, not passed to the real tool' "${RUN_RC}:${OUT}" \

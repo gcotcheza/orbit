@@ -196,6 +196,9 @@ mutant 'a dirty tree is recorded' lib/deploy/ledger.sh \
 mutant 'the suite runs as anyone' deploy-test.sh \
     '/^\[ "\$(id -u)" -eq 0 \] ||/d' \
     'a run as anyone but root refuses in one line'
+mutant 'the shim fakes go through leaves PATH' deploy-test.sh \
+    '/^PATH="\${SCRIPT_DIR}\/test-bin:\${PATH}"$/d' \
+    'scripts/test-bin-test.sh failed'
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
