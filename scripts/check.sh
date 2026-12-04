@@ -192,18 +192,20 @@ php_step() {
     fi
 }
 
-# `.package-lock.json` is npm's own marker of a finished install; a bare
-# `[ -d node_modules ]` passes on an empty directory and lints nothing (exit 127).
-node_install='[ -f node_modules/.package-lock.json ] || npm ci --no-audit --fund=false'
+# npm's `.package-lock.json` marks a finished install, not which lock it was; the lock's hash,
+# taken before `npm ci` and kept inside node_modules/, does. docs/DECISIONS.md, the-gate-installs-when-the-lock-moved
+node_lock_ok='[ "$(head -c 256 node_modules/.package-lock.sha256 2>/dev/null)" = "$(sha256sum package-lock.json)" ]'
+node_install="$node_lock_ok"' || { sum=$(sha256sum package-lock.json) && npm ci --no-audit --fund=false && printf "%s\n" "$sum" >node_modules/.package-lock.sha256; }'
+node_verify="$node_lock_ok"' || { echo "check.sh: node_modules/ still does not match package-lock.json after npm ci" >&2; exit 1; }'
 
 node_step() {
     if [ "$mode" = dev ]; then
         docker compose --profile build run --rm --entrypoint sh \
-            assets -c "set -e; $node_install; $1"
+            assets -c "set -e; $node_install; $node_verify; $1"
     else
         docker compose --profile build run --rm --entrypoint sh \
             -v "$gate/node_modules:/var/www/html/node_modules" \
-            assets -c "set -e; $node_install; $1"
+            assets -c "set -e; $node_install; $node_verify; $1"
     fi
 }
 

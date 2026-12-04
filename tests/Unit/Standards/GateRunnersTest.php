@@ -92,9 +92,10 @@ final class GateRunnersTest extends TestCase
             .'lints nothing and exits 127.'
         );
         $this->assertStringContainsString(
-            'node_modules/.package-lock.json',
+            'node_modules/.package-lock.sha256',
             $script,
-            'The node steps must guard on the marker npm writes when an install finishes.'
+            'The node steps must guard on the lock hash stamped once an install finishes: npm\'s own '
+            .'.package-lock.json says an install ran, not from which lock (docs/DECISIONS.md).'
         );
     }
 
