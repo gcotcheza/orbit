@@ -1,0 +1,34 @@
+#!/bin/bash
+# Every bare name deploy-test.sh fakes lands here. decision: deploy-test-fakes-go-through-a-committed-shim
+set -u
+name=${0##*/}
+refuse() { printf 'test-bin: REFUSED: %s: %s\n' "${name}" "$*" >&2; exit 126; }
+
+[ -n "${FAKE_BIN:-}" ] && [ -n "${FAKE_BIN_ROOT:-}" ] || refuse 'FAKE_BIN or FAKE_BIN_ROOT is not set, so no deploy-test case is running'
+root=$(/usr/bin/realpath -e -- "${FAKE_BIN_ROOT}") || refuse "FAKE_BIN_ROOT ${FAKE_BIN_ROOT} does not resolve"
+bin=$(/usr/bin/realpath -e -- "${FAKE_BIN}") || refuse "FAKE_BIN ${FAKE_BIN} does not resolve"
+case "${root##*/}" in orbit-deploy-test.????????) ;; *) refuse "FAKE_BIN_ROOT ${root} is not a deploy-test work dir" ;; esac
+case "${bin}/" in "${root}"/?*) ;; *) refuse "FAKE_BIN ${bin} is not under the work dir ${root}" ;; esac
+
+uid=$(/usr/bin/id -u)
+for dir in "${root}" "${bin}"; do
+    [ -d "${dir}" ] || refuse "${dir} is not a directory"
+    meta=$(/usr/bin/stat -c '%u %a' -- "${dir}") || refuse "${dir} could not be read"
+    [ "${meta% *}" = "${uid}" ] || refuse "${dir} is not owned by uid ${uid}"
+    (( (8#${meta#* } & 8#022) == 0 )) || refuse "${dir} is group- or world-writable"
+done
+
+fake="${bin}/${name}"
+if [ -e "${fake}" ] || [ -L "${fake}" ]; then
+    [ -f "${fake}" ] && [ ! -L "${fake}" ] && [ -x "${fake}" ] || refuse "${fake} is not an executable regular file"
+    exec "${fake}" "$@"
+fi
+
+case "${name}" in
+    chown|curl|docker|find|gh|gpg) ;;
+    *) refuse "no fake in ${bin}, and no real tool is listed for this name" ;;
+esac
+for real in "/usr/bin/${name}" "/bin/${name}"; do
+    [ -x "${real}" ] && exec "${real}" "$@"
+done
+refuse "no fake in ${bin}, and neither /usr/bin/${name} nor /bin/${name} exists"

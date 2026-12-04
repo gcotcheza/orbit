@@ -62,12 +62,21 @@ else
     WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-test)" || exit 1
 fi
 trap 'rm -rf "${WORK:?}"' EXIT
+# Bare fake names resolve through the committed shim, which runs only FAKE_BIN under WORK. decision: deploy-test-fakes-go-through-a-committed-shim
+PATH="${SCRIPT_DIR}/test-bin:${PATH}"
 BREACH_LOG="${WORK}/checkout-helpers.argv"
 : >"${BREACH_LOG}"
 # Belt and braces: run_deploy names every one of these per case, and nothing falls back to root's.
 export DEPLOY_RECORD_ROOT="${WORK}/no-record" GATE_LEDGER="${WORK}/no-ledger" DEPLOY_LOG_ROOT="${WORK}/no-logs"
 
 git_at() { git -C "$ROOT" -c user.name=t -c user.email=t@example.invalid "$@"; }
+
+# --- 0. the test-bin shim -------------------------------------------------------
+if bash -- "${SCRIPT_DIR}/test-bin-test.sh"; then
+    pass 'the test-bin shim confines itself (scripts/test-bin-test.sh)'
+else
+    fail 'scripts/test-bin-test.sh failed, so the shim every fake goes through is not proved confined'
+fi
 
 write_fakes() {
     cat >"${BIN}/gh" <<'SH'
@@ -461,7 +470,7 @@ from_main_merges() {
 
 run_deploy() {
     OUT="$(${RUN_CAP:-} env \
-        PATH="${BIN}:${PATH}" \
+        FAKE_BIN="${BIN}" FAKE_BIN_ROOT="${WORK}" \
         FAKE_LOG_DIR="${CASE}" \
         FAKE_GH_JSON="${CASE}/gh.json" \
         FAKE_CLASSIFY_RC="${CLASSIFY_RC:-1}" \
@@ -575,7 +584,7 @@ contains "the checkout's own copy refuses and names fleet-deploy" "${OUT}" \
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
 
 fixture app-owned
-chown -R nobody "${CASE}/scripts"
+/usr/bin/chown -R nobody "${CASE}/scripts"
 run_deploy "${PR_NUMBER}"
 contains 'a copy the app user owns refuses before anything runs' "${OUT}" \
     "is not owned by root, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
@@ -1209,17 +1218,17 @@ grep -qxF "GATE_LEDGER_GIT=\"git -C ${ROOT}\"" "${E2E_TREE}/scripts/e2e.sh" \
     || { echo "deploy-test: REFUSED: could not point the e2e copy's GATE_LEDGER_GIT at ${ROOT}" >&2; exit 1; }
 grep -qxF "E2E_ENV_ROOT=${CASE}/env-root" "${E2E_TREE}/scripts/e2e.sh" \
     || { echo "deploy-test: REFUSED: could not move the e2e copy's E2E_ENV_ROOT into ${CASE}" >&2; exit 1; }
-chown 65534 "${E2E_TREE}"
+/usr/bin/chown 65534 "${E2E_TREE}"
 : >"${E2E_LEDGER}"
-E2E_OUT="$(env PATH="${BIN}:${PATH}" GATE_LEDGER="${E2E_LEDGER}" \
+E2E_OUT="$(env FAKE_BIN="${BIN}" FAKE_BIN_ROOT="${WORK}" GATE_LEDGER="${E2E_LEDGER}" \
     ORBIT_GATE_LOG=/dev/null bash -- "${E2E_TREE}/scripts/e2e.sh" 2>&1)" || true
 contains 'a tree owned by neither root nor 115 is refused for its owner before docker is asked anything' "${E2E_OUT}" \
     'this tree must be owned by uid 115'
 absent 'and the owner refusal comes before the docker pre-flight' "${E2E_OUT}" 'cannot talk to docker'
 
-chown 115 "${E2E_TREE}"
+/usr/bin/chown 115 "${E2E_TREE}"
 : >"${E2E_LEDGER}"
-E2E_OUT="$(env PATH="${BIN}:${PATH}" GATE_LEDGER="${E2E_LEDGER}" \
+E2E_OUT="$(env FAKE_BIN="${BIN}" FAKE_BIN_ROOT="${WORK}" GATE_LEDGER="${E2E_LEDGER}" \
     ORBIT_GATE_LOG=/dev/null bash -- "${E2E_TREE}/scripts/e2e.sh" 2>&1)" || true
 contains 'a browser gate that cannot reach docker stops in its pre-flight' "${E2E_OUT}" \
     'cannot talk to docker'
