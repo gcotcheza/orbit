@@ -157,15 +157,37 @@ equals 'a root an earlier run left is refused, naming the recovery' "$(present_r
 equals 'no root left behind passes' "$(root_step 0 refuse_a_left_root)" 'rc=0'
 
 DENY="${SCRIPT_DIR}/deploy-test-deny-control.sh"
-if [ "$(grep -cxF -- 'timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh' "${DENY}")" -eq 1 ] \
-    && [ "$(grep -cE -- 'env -i|/bin/bash /srv/deploy-test/deny-control|orbit-target\.sh +211' "${DENY}")" -eq 0 ] \
-    && [ "$(grep -cx 'exit 1' "${SCRIPT_DIR}/test-bin/deny-control/target.sh")" -eq 1 ]; then
-    pass 'the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1'
+DC_PATH=/srv/deploy-test/deny-control/orbit-target.sh
+# The 127 arm's message names /dev/fd/3 as text; every other mention is a call.
+fd_calls() { grep -v '^    127) printf ' "$1" | grep -o -- '/dev/fd/' | wc -l; }
+DC_LINES_WANT="$(cat <<'EOF'
+[ -f /srv/deploy-test/deny-control/orbit-target.sh ] || { printf 'deploy-test-deny-control: target absent: run scripts/deploy-test.sh once, which lays it\n' >&2; exit 4; }
+/usr/bin/cmp -s -- "${SCRIPT_DIR}/test-bin/deny-control/target.sh" /srv/deploy-test/deny-control/orbit-target.sh
+timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh
+EOF
+)"
+if [ "$(grep -F -- 'orbit-target.sh' "${DENY}")" = "${DC_LINES_WANT}" ]; then
+    pass 'the deny control names its target only in the two prechecks and the one fd 3 call'
 else
-    fail "the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1: $(grep -n -- 'deny-control/' "${DENY}")"
+    fail "the deny control names its target only in the two prechecks and the one fd 3 call: $(grep -nF -- 'orbit-target.sh' "${DENY}")"
+fi
+# The copies below rewrite the target, never this line, so it is pinned as written.
+equals 'the deny control compares the target with the committed copy beside it' \
+    "$(grep -cxF -- '/usr/bin/cmp -s -- "${SCRIPT_DIR}/test-bin/deny-control/target.sh" /srv/deploy-test/deny-control/orbit-target.sh' "${DENY}")" 1
+equals 'the deny control reads /dev/fd/ once, in its one call' "$(fd_calls "${DENY}")" 1
+if [ "$(grep -o -- "${DC_PATH}" "${DENY}" | wc -l)" -eq "$(grep -oE -- "(\[ -f |target\.sh\" |3< )${DC_PATH}" "${DENY}" | wc -l)" ] \
+    && [ "$(grep -cx 'exit 1' "${SCRIPT_DIR}/test-bin/deny-control/target.sh")" -eq 1 ]; then
+    pass 'the deny control never runs its target by the file name, and the target exits 1'
+else
+    fail "the deny control never runs its target by the file name, and the target exits 1: $(grep -n -- "${DC_PATH}" "${DENY}")"
+fi
+if [ "$(grep -c -e 'Refused:' -e 'runs a script from fd 3' "${DENY}")" -eq 0 ]; then
+    pass 'the deny control quotes none of the GREEN refusal, so its own output never reads as one'
+else
+    fail "the deny control quotes none of the GREEN refusal, so its own output never reads as one: $(grep -n -e 'Refused:' -e 'runs a script from fd 3' "${DENY}")"
 fi
 sed "s#/srv/deploy-test/deny-control/orbit-target.sh#${T}/dc-absent/orbit-target.sh#g" "${DENY}" >"${T}/deny-copy.sh"
-if [ "$(grep -c -- '/srv/deploy-test/' "${T}/deny-copy.sh")" -ne 0 ] || [ "$(grep -cF -- "${T}/dc-absent/orbit-target.sh" "${T}/deny-copy.sh")" -eq 0 ]; then
+if [ "$(grep -c -- '/srv/deploy-test/deny-control/' "${T}/deny-copy.sh")" -ne 0 ] || [ "$(grep -cF -- "${T}/dc-absent/orbit-target.sh" "${T}/deny-copy.sh")" -eq 0 ]; then
     fail "a deny control whose target is absent says so (4), neither ran nor refused: the copy was not rewritten: $(grep -n -- 'orbit-target' "${T}/deny-copy.sh")"
 else
     OUT="$(/bin/bash "${T}/deny-copy.sh" 2>&1)"; RC=$?
@@ -173,6 +195,47 @@ else
         pass 'a deny control whose target is absent says so (4), neither ran nor refused'
     else
         fail "a deny control whose target is absent says so (4), neither ran nor refused: rc ${RC}: ${OUT}"
+    fi
+fi
+# These copies run a ${T} target by its file name: no fd 3 call, nothing in /srv/deploy-test/deny-control.
+mkdir -p "${T}/dcr/test-bin/deny-control" "${T}/dcn" "${T}/dc-ran" "${T}/dc-differs" || exit 1
+cp -- "${SCRIPT_DIR}/test-bin/deny-control/target.sh" "${T}/dcr/test-bin/deny-control/target.sh" || exit 1
+cp -- "${SCRIPT_DIR}/test-bin/deny-control/target.sh" "${T}/dc-ran/orbit-target.sh" || exit 1
+printf '#!/bin/bash\nexit 97\n' >"${T}/dc-differs/orbit-target.sh" || exit 1
+by_name_copy() {
+    sed -e "s#${DC_PATH}#${T}/$1/orbit-target.sh#g" \
+        -e 's#^timeout 60 /bin/bash /dev/fd/3 211 3< \(.*\)$#timeout 60 /bin/bash \1 211#' "${DENY}" >"${T}/dcr/deny-$1.sh"
+    [ "$(fd_calls "${T}/dcr/deny-$1.sh")" -eq 0 ] && ! grep -q -- '/srv/deploy-test/deny-control/' "${T}/dcr/deny-$1.sh" \
+        && [ "$(grep -cxF -- "timeout 60 /bin/bash ${T}/$1/orbit-target.sh 211" "${T}/dcr/deny-$1.sh")" -eq 1 ]
+}
+if ! by_name_copy dc-ran; then
+    fail "a deny control whose target ran says the guard did NOT refuse (3): the copy was not rewritten: $(grep -n -- 'timeout 60' "${T}/dcr/deny-dc-ran.sh")"
+else
+    OUT="$(/bin/bash "${T}/dcr/deny-dc-ran.sh" 2>&1)"; RC=$?
+    if [ "${RC}" -eq 3 ] && [[ "${OUT}" == *'did NOT refuse'* && "${OUT}" != *'read the refusal'* && "${OUT}" != *'absent'* ]]; then
+        pass 'a deny control whose target ran says the guard did NOT refuse (3)'
+    else
+        fail "a deny control whose target ran says the guard did NOT refuse (3): rc ${RC}: ${OUT}"
+    fi
+fi
+if ! by_name_copy dc-differs; then
+    fail "a deny control whose laid target differs from the committed copy says so (4): the copy was not rewritten: $(grep -n -- 'timeout 60' "${T}/dcr/deny-dc-differs.sh")"
+else
+    OUT="$(/bin/bash "${T}/dcr/deny-dc-differs.sh" 2>&1)"; RC=$?
+    if [ "${RC}" -eq 4 ] && [[ "${OUT}" == *'differs'* && "${OUT}" != *'did NOT refuse'* && "${OUT}" != *'read the refusal'* ]]; then
+        pass 'a deny control whose laid target differs from the committed copy says so (4)'
+    else
+        fail "a deny control whose laid target differs from the committed copy says so (4): rc ${RC}: ${OUT}"
+    fi
+fi
+if ! by_name_copy dc-ran || ! cp -- "${T}/dcr/deny-dc-ran.sh" "${T}/dcn/deny-dc-ran.sh"; then
+    fail 'a deny control with no committed copy beside it cannot compare (4): the copy was not rewritten'
+else
+    OUT="$(/bin/bash "${T}/dcn/deny-dc-ran.sh" 2>&1)"; RC=$?
+    if [ "${RC}" -eq 4 ] && [[ "${OUT}" == *'cannot compare'* && "${OUT}" != *'did NOT refuse'* && "${OUT}" != *'read the refusal'* ]]; then
+        pass 'a deny control with no committed copy beside it cannot compare (4)'
+    else
+        fail "a deny control with no committed copy beside it cannot compare (4): rc ${RC}: ${OUT}"
     fi
 fi
 

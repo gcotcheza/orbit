@@ -139,7 +139,7 @@ equals "2 and keeps a compose down that worked quiet" "$(grep -c FAKE-DOWN-ERROR
 
 # --- 3. the gate refuses to run as anyone but root ------------------------------------------
 new_case not-root
-setpriv --reuid=115 --regid=119 --clear-groups env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
+as_app env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
     ORBIT_GATE_LOG=/dev/null bash -- "${FAKE_TREE}/scripts/e2e.sh" >"${FAKE_DIR}/out" 2>&1
 rc=$?
 equals '3 run as uid 115 the gate exits' "${rc}" '1'

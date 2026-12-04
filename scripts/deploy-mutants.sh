@@ -298,10 +298,36 @@ guards_mutant 'the deny-control differs refusal loses its recovery' deploy-test.
     'a target that differs from the committed copy is refused, naming the recovery'
 guards_mutant 'the deny control runs the target by its file name again' deploy-test-deny-control.sh \
     's#^timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh$#/bin/bash /srv/deploy-test/deny-control/orbit-target.sh#' \
-    'the deny control fires the fd 3 call once, never the target by its file name, and the target exits 1'
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call' \
+    'the deny control never runs its target by the file name, and the target exits 1'
+guards_mutant 'the deny control retries the fd 3 call' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh$#&\n    timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh#' \
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call'
+guards_mutant 'the deny control runs the target file directly' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< \(/srv/deploy-test/deny-control/orbit-target.sh\)$#timeout 60 \1 211#' \
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call' \
+    'the deny control never runs its target by the file name, and the target exits 1'
 guards_mutant 'the deny control loses its absent-target check' deploy-test-deny-control.sh \
     '/^\[ -f \/srv\/deploy-test\/deny-control\/orbit-target.sh \] ||/d' \
     'a deny control whose target is absent says so (4), neither ran nor refused'
+guards_mutant 'the deny control loses its differs check' deploy-test-deny-control.sh \
+    '/^\/usr\/bin\/cmp -s -- /d' \
+    'a deny control whose laid target differs from the committed copy says so (4)'
+guards_mutant 'the deny control compares the target with itself' deploy-test-deny-control.sh \
+    's#^/usr/bin/cmp -s -- "\${SCRIPT_DIR}/test-bin/deny-control/target.sh" #/usr/bin/cmp -s -- /srv/deploy-test/deny-control/orbit-target.sh #' \
+    'the deny control compares the target with the committed copy beside it'
+guards_mutant 'the deny control loses its cannot-compare arm' deploy-test-deny-control.sh \
+    "/^    \*) printf 'deploy-test-deny-control: cannot compare: /d" \
+    'a deny control with no committed copy beside it cannot compare (4)'
+guards_mutant 'the deny control reads a target run as another code' deploy-test-deny-control.sh \
+    "s/^    1) printf 'deploy-test-deny-control: target ran/    97) printf 'deploy-test-deny-control: target ran/" \
+    'a deny control whose target ran says the guard did NOT refuse (3)'
+guards_mutant 'the deny control quotes the GREEN refusal again' deploy-test-deny-control.sh \
+    's#; no reason, or one saying unreadable, is RED# (Refused: /dev/fd/3 runs a script from fd 3, which this guard does not follow)&#' \
+    'the deny control quotes none of the GREEN refusal, so its own output never reads as one'
 guards_mutant 'wipe_root safety condition replaced by true' deploy-test.sh \
     's/^    if ! dt_dir_is_roots \/srv\/deploy-test 755 || ! dt_dir_is_roots \/srv\/deploy-test\/orbit 700; then$/    if ! true || ! true; then/' \
     'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
