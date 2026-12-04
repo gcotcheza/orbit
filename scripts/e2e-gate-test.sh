@@ -25,14 +25,18 @@ printf '#!/bin/sh\ncase "$1" in rev-parse) echo %s ;; esac\n' "${FAKE_SHA}" >"${
 printf '#!/bin/bash\ndocker "$@"\n' >"${BIN}/docker"
 chmod 0755 "${BIN}/fake-git" "${BIN}/docker"
 
+# Root never writes a path in a tree after handing it to uid 115, which could swap any element for a link.
+as_app() { setpriv --reuid=115 --regid=119 --clear-groups "$@"; }
+export -f as_app
+
 # Every docker call is logged; composer install may plant a link (FAKE_PLANT); `up` fails.
 docker() {
     printf '%s\n' "$*" >>"${FAKE_DIR}/docker.argv"
     case " $* " in
         *' composer install '*)
             if [ -n "${FAKE_PLANT:-}" ]; then
-                rm -f -- "${FAKE_TREE}/.env.e2e" "${FAKE_TREE}/.env" \
-                    && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env.e2e" && ln -s "${FAKE_PLANT}" "${FAKE_TREE}/.env"
+                as_app sh -c 'rm -f -- "$1/.env.e2e" "$1/.env" && ln -s "$2" "$1/.env.e2e" && ln -s "$2" "$1/.env"' \
+                    sh "${FAKE_TREE}" "${FAKE_PLANT}"
             fi ;;
         *' up -d --wait '*)
             local prev='' a
@@ -63,25 +67,46 @@ docker() {
 }
 export -f docker
 
-new_case() { # NAME — a fresh uid-115 copy of the tree and a fresh fake log
-    FAKE_DIR="${WORK}/$1"
-    FAKE_TREE="${FAKE_DIR}/tree"
-    mkdir -p "${FAKE_TREE}"
+copy_tree() { # DEST — a root-owned copy of the tree, its e2e.sh pointed at this test's folders
+    mkdir -p "$1"
     tar -C "${TREE}" --exclude=./.git --exclude=./vendor --exclude=./node_modules \
-        --exclude=./public/build --exclude=./.env.e2e -cf - . | tar -xf - -C "${FAKE_TREE}"
-    chown -R 115:119 "${FAKE_TREE}"
-    : >"${FAKE_DIR}/ledger"
+        --exclude=./public/build --exclude=./.env.e2e -cf - . | tar --no-same-owner -xf - -C "$1"
     # e2e.sh reads no env-root seam: the copy under test has its pinned folder moved into WORK.
-    ENV_ROOT="${FAKE_DIR}/env-root"
-    sed -i "s|^E2E_ENV_ROOT=/run/orbit-e2e\$|E2E_ENV_ROOT=${ENV_ROOT}|" "${FAKE_TREE}/scripts/e2e.sh"
-    grep -qx "E2E_ENV_ROOT=${ENV_ROOT}" "${FAKE_TREE}/scripts/e2e.sh" \
+    sed -i "s|^E2E_ENV_ROOT=/run/orbit-e2e\$|E2E_ENV_ROOT=${ENV_ROOT}|" "$1/scripts/e2e.sh"
+    grep -qx "E2E_ENV_ROOT=${ENV_ROOT}" "$1/scripts/e2e.sh" \
         || { echo "e2e-gate-test: REFUSED: could not move E2E_ENV_ROOT into ${FAKE_DIR}" >&2; exit 1; }
     # Nor a ledger-git seam: the copy names HEAD with the fake, since the copy has no .git.
-    sed -i "s|^GATE_LEDGER_GIT=\"git-as orbit -C \${ROOT}\"\$|GATE_LEDGER_GIT=${BIN}/fake-git|" "${FAKE_TREE}/scripts/e2e.sh"
-    grep -qx "GATE_LEDGER_GIT=${BIN}/fake-git" "${FAKE_TREE}/scripts/e2e.sh" \
+    sed -i "s|^GATE_LEDGER_GIT=\"git-as orbit -C \${ROOT}\"\$|GATE_LEDGER_GIT=${BIN}/fake-git|" "$1/scripts/e2e.sh"
+    grep -qx "GATE_LEDGER_GIT=${BIN}/fake-git" "$1/scripts/e2e.sh" \
         || { echo "e2e-gate-test: REFUSED: could not point the copy's GATE_LEDGER_GIT at the fake git" >&2; exit 1; }
+}
+
+new_case() { # NAME [EDIT...] — a fresh copy, EDIT run by root on it, then handed to uid 115; a fresh fake log
+    FAKE_DIR="${WORK}/$1"
+    FAKE_TREE="${FAKE_DIR}/tree"
+    ENV_ROOT="${FAKE_DIR}/env-root"
+    copy_tree "${FAKE_TREE}"
+    [ "$#" -lt 2 ] || "${@:2}"
+    chown -R 115:119 "${FAKE_TREE}"
+    # The app user acts the moment it owns the tree: FAKE_SCRIPTS_LINK swaps its scripts/ for a link.
+    if [ -n "${FAKE_SCRIPTS_LINK:-}" ]; then
+        as_app mv -- "${FAKE_TREE}/scripts" "${FAKE_TREE}/scripts.real" \
+            && as_app ln -s -- "${FAKE_SCRIPTS_LINK}" "${FAKE_TREE}/scripts"
+    fi
+    : >"${FAKE_DIR}/ledger"
     export FAKE_DIR FAKE_TREE
 }
+drop_env() { rm -f -- "${FAKE_TREE}/.env"; }
+link_env_nowhere() { rm -f -- "${FAKE_TREE}/.env" && ln -s "${WORK}/nowhere" "${FAKE_TREE}/.env"; }
+
+canary() { # NAME — a root-only folder holding an e2e.sh with every line the test's seds rewrite; prints it
+    mkdir -m 0700 "${WORK}/$1"
+    printf '%s\n' 'E2E_ENV_ROOT=/run/orbit-e2e' 'GATE_LEDGER_GIT="git-as orbit -C ${ROOT}"' \
+        'E2E_LANE_ROOT=/srv/worker-scratch' >"${WORK}/$1/e2e.sh"
+    cp -- "${WORK}/$1/e2e.sh" "${WORK}/$1.orig"
+    printf '%s' "${WORK}/$1"
+}
+canary_intact() { if cmp -s -- "${WORK}/$1.orig" "${WORK}/$1/e2e.sh"; then echo intact; else echo changed; fi; }
 
 run_gate() { # ENV... — the copy's e2e.sh, with the fakes first on PATH
     env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
@@ -102,6 +127,7 @@ mkdir -m 700 "${WORK}/root-only" && printf 'SENTINEL-716\n' >"${SENTINEL}"
 run_gate FAKE_PLANT="${SENTINEL}"
 equals '2 the fake reached compose up' "$(grep -c ' up -d --wait' "${FAKE_DIR}/docker.argv")" '1'
 equals '2 and the links were planted during the composer step' "$(readlink "${FAKE_TREE}/.env.e2e")" "${SENTINEL}"
+equals '2 by uid 115, as the composer container would' "$(stat -c %u -- "${FAKE_TREE}/.env.e2e")" '115'
 equals '2 compose read the generated env as --env-file' "$(grep -c '^ORBIT_E2E=1$' "${FAKE_DIR}/up-env-file")" '1'
 equals '2 the mount is the copy in the pinned folder' "$(cat "${FAKE_DIR}/up-mount")" "${ENV_ROOT}/orbit-e2e/e2e.env"
 equals '2 and holds the generated env' "$(grep -c '^ORBIT_E2E=1$' "${FAKE_DIR}/up-mount-content")" '1'
@@ -149,32 +175,35 @@ equals "4 and shows compose down's own error" "$(grep -c '^FAKE-DOWN-ERROR$' "${
 equals '4 while the ledger keeps the suite green' "$(awk '{ print $1, $2, $4 }' "${FAKE_DIR}/ledger")" "${FAKE_SHA} e2e 0"
 
 # --- 5. a fresh tree gets its .env mount point from the tree's owner, never the daemon ------
-new_case fresh-env
-rm -f -- "${FAKE_TREE}/.env"
+new_case fresh-env drop_env
 run_gate
 equals '5 the fake reached compose up' "$(grep -c ' up -d --wait' "${FAKE_DIR}/docker.argv")" '1'
 equals '5 .env exists, empty, 0600 and owned by 115:119' \
     "$(stat -c '%u:%g %a %s' -- "${FAKE_TREE}/.env" 2>&1)" '115:119 600 0'
 
 # --- 6. a .env that is a link is refused before docker is asked anything --------------------
-new_case env-link
-rm -f -- "${FAKE_TREE}/.env" && ln -s "${WORK}/nowhere" "${FAKE_TREE}/.env"
+new_case env-link link_env_nowhere
+equals "6 the link was made before the hand-over, so it is the app user's" "$(stat -c %u -- "${FAKE_TREE}/.env")" '115'
 run_gate
 equals '6 the gate says a path it writes is a link' "$(grep -c 'a path this script writes is a link' "${FAKE_DIR}/out")" '1'
 equals '6 before docker is asked anything' "$(cat "${FAKE_DIR}/docker.argv" 2>/dev/null | wc -l)" '0'
 equals '6 and the link still points nowhere' "$(readlink "${FAKE_TREE}/.env")" "${WORK}/nowhere"
 
 # --- 7. a root-owned clean tree runs from a uid-115 clone that is removed after (880) -------
-new_root_case() { # NAME — a committed, root-owned git tree; its e2e.sh pointed at the test's folders
-    new_case "$1"
+root_copy() { # — the case's root-owned tree, copied from the source; its e2e.sh pointed at the test's folders
     local repo="${FAKE_DIR}/root-tree"
     LANES="${FAKE_DIR}/lanes"
-    mkdir -m 0755 "${LANES}" "${repo}"
-    cp -a "${FAKE_TREE}/." "${repo}/"
+    mkdir -m 0755 "${LANES}"
+    copy_tree "${repo}"
     sed -i "s|^E2E_LANE_ROOT=/srv/worker-scratch\$|E2E_LANE_ROOT=${LANES}|" "${repo}/scripts/e2e.sh"
     grep -qx "E2E_LANE_ROOT=${LANES}" "${repo}/scripts/e2e.sh" \
         || { echo "e2e-gate-test: REFUSED: could not move E2E_LANE_ROOT into ${FAKE_DIR}" >&2; exit 1; }
-    chown -R 0:0 "${repo}"
+}
+
+new_root_case() { # NAME — root_copy, committed
+    new_case "$1"
+    root_copy
+    local repo="${FAKE_DIR}/root-tree"
     git -C "${repo}" init -q -b main && git -C "${repo}" add -- . \
         && git -C "${repo}" commit -q -m fixture || { echo 'e2e-gate-test: REFUSED: fixture commit failed' >&2; exit 1; }
     FAKE_TREE="${repo}"
@@ -227,6 +256,15 @@ run_gate
 equals '7 a dirty root-owned tree is refused' "$(grep -c 'has uncommitted changes' "${FAKE_DIR}/out")" '1'
 equals '7 before docker is asked anything' "$(cat "${FAKE_DIR}/docker.argv" 2>/dev/null | wc -l)" '0'
 equals '7 and no lane is left' "$(ls -A "${LANES}")" ''
+
+# --- 8. root writes nothing through a link uid 115 plants once it owns the tree (card 1651) ---
+FAKE_SCRIPTS_LINK="$(canary root-only-case)" new_case planted-scripts
+equals "8 the app user's scripts/ link is in place" "$(readlink "${FAKE_TREE}/scripts")" "${WORK}/root-only-case"
+equals '8 and the copy edits never followed it' "$(canary_intact root-only-case)" 'intact'
+FAKE_SCRIPTS_LINK="$(canary root-only-root)" new_case planted-scripts-root
+root_copy
+equals '8 the root tree is copied from the source, never from the app-owned copy' "$(canary_intact root-only-root)" 'intact'
+equals '8 and holds no element uid 115 owns' "$(find "${FAKE_DIR}/root-tree" -not -user 0 | wc -l)" '0'
 
 if [ "${fails}" -gt 0 ]; then
     printf '\ne2e-gate-test: %d check(s) failed\n' "${fails}" >&2
