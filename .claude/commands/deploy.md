@@ -7,7 +7,7 @@
 ## Before you run it
 
 1. Ghie merged the pull request.
-2. The ledger holds a green `ci` and `e2e` for the commit `RESOLVED` names.
+2. The ledger holds every green row `GATED` owes the commit `RESOLVED` names.
 3. Run as root, from any directory.
 
 ## The one command
@@ -32,7 +32,7 @@ heavy-work orbit-gate-pr<N> -- bash scripts/check.sh overlay
 heavy-work orbit-e2e-pr<N> -- bash scripts/e2e.sh
 ```
 
-Then re-run `fleet-deploy orbit <PR#>`. Gate only the sha the line named. `docs/DEVELOPMENT.md` lists the paths `scripts/e2e.sh` needs.
+Gate only that sha, then re-run `fleet-deploy orbit <PR#>`. `docs/DEVELOPMENT.md` lists the paths `scripts/e2e.sh` needs.
 
 ## What it prints
 
@@ -42,9 +42,9 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 |---|---|
 | `LOCK … held` | one deploy at a time; `another deploy holds …` refuses |
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
-| `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge commit is gated |
+| `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
-| `GATED … ci and e2e both green` | `NOT GATED` prints the recipe above and stops |
+| `GATED … ci and e2e both green` | owed with no `.fleet/test-scope` or any path outside its `docs`/`non-ui` lines; `NOT GATED` prints the recipe above and stops |
 | `PRE-FLIGHT load … available …` | never refuses |
 | `STEP 0 baseline recorded` | bundle hash, start times |
 | `STEP 1 rollback target <sha>` | the sha to go back to |
@@ -58,13 +58,13 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
 | `head unknown (…)` | landed; read the head as `orbit`; `DONE` says `RED head unknown` |
 | `HOST VHOST UNKNOWN: …` | `DONE` carries `vhost-unknown`; run the `git diff` it prints, then the `HOST VHOST NEEDED` steps if it lists a file |
-| `REFUSED: …` | before `STEPS 1-10` nothing moved; inside the job it is a `FAILED`. `FAILED rc=…`: read the log, never re-run a step (at `VERIFY`: below) |
+| `REFUSED: …` | before `STEPS 1-10` nothing moved; inside the job, a `FAILED`. `FAILED rc=…`: read the log, never re-run a step (at `VERIFY`: below) |
 
 **After a `FAILED` at `VERIFY`** the live-tripwire fires. Check in order:
 
-1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop and investigate.
+1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop.
 2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
-3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
+3. Re-run the battery: the first block, then, if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
 (
@@ -95,7 +95,7 @@ Which PR; a phone look for UI changes; the vhost notice; the paperwork; log surp
 ## Authenticated writes — not part of the battery
 
 **⚠ EVERYTHING IN THIS SECTION CHANGES PRODUCTION DATA.** Prefer the `scripts/e2e.sh` sandbox. A
-write needs the CSRF token lifted **again, from the login response**.
+write lifts the CSRF token **again, from the login response**.
 
 ```bash
 (
@@ -149,7 +149,7 @@ curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accep
 
 ## Rollback
 
-**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back the checkout on disk and revert the merge for `main`.
+**⚠ NOTHING ON THIS BOX CAN PUSH**: roll back on disk and revert the merge for `main`.
 
 **On disk:**
 
@@ -159,7 +159,7 @@ git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm 
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
-The count must print `0`. Record the rollback: the first block, then, only if it printed nothing, the second:
+The count must print `0`. Record the rollback: the first block, then, if it printed nothing, the second:
 
 ```bash
 (
