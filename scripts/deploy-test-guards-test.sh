@@ -279,10 +279,11 @@ fi
 
 # shellcheck source=scripts/lib/gate/harness-copy.sh
 . "${SCRIPT_DIR}/lib/gate/harness-copy.sh"
-mkdir -p "${T}/hc-src/sub" "${T}/hc-there"
+mkdir -p "${T}/hc-src/sub" "${T}/hc-there" "${T}/hc-lsrc"
+ln -s sub "${T}/hc-lsrc/l"
 printf 'one\n' >"${T}/hc-src/sub/f"
-lay() { # <dest> -> its REFUSED line, then "|rc=<rc>"
-    harness_copy "${T}/hc-src" "${T}/$1" 2>"${T}/lay.err"
+lay() { # <dest> [<source>] -> its REFUSED line, then "|rc=<rc>"
+    harness_copy "${2:-${T}/hc-src}" "${T}/$1" 2>"${T}/lay.err"
     local rc=$?
     printf '%s|rc=%s' "$(grep '^REFUSED' "${T}/lay.err")" "${rc}"
 }
@@ -298,6 +299,8 @@ equals 'a harness copy another uid owns is refused' "$(HARNESS_COPY_OWNER=4242; 
 printf 'two\n' >>"${T}/hc-src/sub/f"
 equals 'a harness copy whose source changed since is refused' "$(harness_copy_check "${T}/hc-src" "${T}/hc-ok" 2>&1)" \
     "REFUSED: the harness copy ${T}/hc-ok differs from ${T}/hc-src: compare them with: diff -rq ${T}/hc-src ${T}/hc-ok"
+equals 'a harness copy holding a symbolic link is refused' "$(lay hc-linked "${T}/hc-lsrc")" \
+    "REFUSED: the harness copy ${T}/hc-linked holds a symbolic link, which the seal does not cover: ${T}/hc-linked/l|rc=1"
 harness_copy_remove "${T}/hc-ok"
 equals 'and a sealed copy is removed by its runner' "$(yes_no dt_present "${T}/hc-ok")" no
 

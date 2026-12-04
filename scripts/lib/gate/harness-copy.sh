@@ -12,7 +12,12 @@ harness_copy() { # <source dir> <absent dest>: lays, seals and checks the copy, 
 
 harness_copy_check() { # <source dir> <copy>
     local found
-    found=$(/usr/bin/find "$2" ! -type l -perm /222 -print -quit 2>&1)
+    found=$(/usr/bin/find "$2" -type l -print -quit 2>&1)
+    if [ -n "${found}" ]; then
+        printf 'REFUSED: the harness copy %s holds a symbolic link, which the seal does not cover: %s\n' "$2" "${found}" >&2
+        return 1
+    fi
+    found=$(/usr/bin/find "$2" -perm /222 -print -quit 2>&1)
     if [ -n "${found}" ]; then
         printf 'REFUSED: the harness copy %s is writable: %s\n' "$2" "${found}" >&2
         return 1

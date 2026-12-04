@@ -329,8 +329,11 @@ mutant 'the wipe stops checking its root' lib/gate/deploy-test-guards.sh \
 guards_mutant 'a harness copy may land on an existing dir' lib/gate/harness-copy.sh \
     's|/usr/bin/mkdir -- "\$2"|/usr/bin/mkdir -p -- "$2"|' \
     'a harness copy onto a dir that exists is refused'
+guards_mutant 'a harness copy holding a symbolic link passes' lib/gate/harness-copy.sh \
+    's| -type l -print -quit | -false |' \
+    'a harness copy holding a symbolic link is refused'
 guards_mutant 'a writable harness copy passes' lib/gate/harness-copy.sh \
-    's| ! -type l -perm /222 | -false |' \
+    's| -perm /222 -print -quit | -false |' \
     'a harness copy with a writable file is refused'
 guards_mutant 'a harness copy another uid owns passes' lib/gate/harness-copy.sh \
     's| ! -user "\${HARNESS_COPY_OWNER}" | -false |' \
