@@ -30,6 +30,10 @@ chmod 755 "${WORK}"
 
 # shellcheck source=scripts/lib/e2e-env.sh
 . "${E2E_ENV_LIB}"
+# shellcheck source=scripts/lib/gate/deploy-lib.sh
+. "${SCRIPT_DIR}/lib/gate/deploy-lib.sh"
+# shellcheck source=/srv/engineering-standards/scripts/lib/deploy/compose.sh
+. "${DEPLOY_LIB}/compose.sh"
 
 SHIMS="${WORK}/shims" UIDS="${WORK}/uids.log"
 mkdir "${SHIMS}"
@@ -363,8 +367,50 @@ resolved_refused 'an extra built service' extra.json 'postgres builds from /x'
 resolved_refused 'an absolute Dockerfile' dockerfile-abs.json 'app builds with dockerfile /etc/Dockerfile'
 resolved_refused 'a Dockerfile path with ..' dockerfile-up.json 'app builds with dockerfile ../../repo/Dockerfile'
 resolved_refused 'empty stdin' empty.json "jq could not read the resolved compose config for ${RC}"
-check 'e2e.sh pipes the resolved config through it before the build' \
-    grep -qxF '[ -z "${E2E_LANE_TREE:-}" ] || "${COMPOSE[@]}" config --format json | e2e_lane_resolved_ok "$CONFIG_DIR" || exit 1' "${E2E_SH}"
+check 'e2e.sh checks the resolved config, read once, before the build' \
+    grep -qxF '[ -z "${E2E_LANE_TREE:-}" ] || e2e_lane_resolved_checked "$CONFIG_DIR" "$ROOT" "$E2E_PROJECT" "$E2E_ENV_MOUNT" "${COMPOSE[@]}" || exit 1' "${E2E_SH}"
+check 'and sources the fleet compose policy from DEPLOY_LIB' grep -qxF '. "${DEPLOY_LIB}/compose.sh"' "${E2E_SH}"
+
+# The same JSON under the deploy's FLEET_COMPOSE_POLICY: its F rules, and P paths only in the clone, <lane>/docker or the env file.
+RENV="${WORK}/run/e2e.env"
+jq -c --arg t "${RC}/repo" --arg e "${RENV}" '.name = "orbit-e2e"
+    | .networks = {"orbit-e2e": {"name": "orbit-e2e_orbit-e2e", "driver": "bridge"}}
+    | .services.app.volumes = [{"type": "bind", "source": $t, "target": "/var/www/html"},
+        {"type": "bind", "source": $e, "target": "/var/www/html/.env", "read_only": true}]' \
+    "${RES}/good.json" >"${RES}/fleet-good.json"
+fake_compose() { cat -- "${FAKE_JSON}"; }
+fleet_checked() { # JSON [COMPOSE] — e2e_lane_resolved_checked with a compose that prints RES/JSON
+    FAKE_JSON="${RES}/$1" e2e_lane_resolved_checked "${RC}" "${RC}/repo" orbit-e2e "${RENV}" "${2:-fake_compose}" 2>"${RES}/err"
+}
+fleet_checked fleet-good.json
+check 'fleet policy: the lane config, with its clone and env-file binds, passes' test $? -eq 0
+fleet_refused() { # LABEL NAME JQ STDERR_TEXT
+    jq -c "$3" "${RES}/fleet-good.json" >"${RES}/fleet-$2.json"
+    fleet_checked "fleet-$2.json"
+    check "fleet policy: $1 is refused" test $? -ne 0
+    check "fleet policy: and the refusal for $1 says why" grep -qF "$4" "${RES}/err"
+}
+fleet_refused 'security_opt seccomp:unconfined' seccomp '.services.app.security_opt = ["seccomp:unconfined"]' 'compose app sets security_opt, which'
+fleet_refused 'network_mode container:' netns '.services.app.network_mode = "container:x"' 'compose app sets network_mode (container:), which'
+fleet_refused 'volumes_from container:' volfrom '.services.app.volumes_from = ["container:x"]' 'compose app sets volumes_from (container:), which'
+fleet_refused 'privileged' priv '.services.app.privileged = true' 'compose app sets privileged, which'
+fleet_refused 'cap_add' cap '.services.app.cap_add = ["SYS_ADMIN"]' 'compose app sets cap_add, which'
+fleet_refused 'build.ssh' ssh '.services.app.build.ssh = ["default"]' 'compose app sets build.ssh, which'
+fleet_refused 'build.entitlements' ent '.services.web.build.entitlements = ["network.host"]' 'compose web sets build.entitlements, which'
+fleet_refused 'an env_file outside the clone' envfile '.services.app.env_file = [{"path": "/etc/hostname", "required": true}]' 'compose app: env_file reaches outside'
+fleet_refused 'a top-level secret file' secret '.secrets = {"s": {"file": "/etc/hostname"}}' 'compose secret s: file reaches outside'
+fleet_refused 'a volume with driver_opts' drvopts '.volumes = {"v": {"driver_opts": {"type": "none", "o": "bind", "device": "/"}}}' 'compose volume v sets driver_opts, which'
+fleet_refused 'an external network' extnet '.networks.n = {"name": "bridge", "external": true}' 'compose network n sets external (not on the shared list), which'
+fleet_refused 'a bind in the lane folder outside its docker copies' lanebind \
+    '.services.web.volumes += [{"type": "bind", "source": "'"${RC}"'/bare.git", "target": "/x"}]' 'compose web: volumes reaches outside'
+(unset FLEET_COMPOSE_POLICY; fleet_checked fleet-good.json)
+check 'fleet policy: an unloaded policy is refused' test $? -ne 0
+check 'fleet policy: and the refusal for an unloaded policy says why' grep -qF 'the fleet compose policy is not loaded' "${RES}/err"
+fleet_checked empty.json
+check 'resolved: an empty compose config is refused' test $? -ne 0
+check 'resolved: and that refusal says why' grep -qF "compose config failed or printed nothing for ${RC}" "${RES}/err"
+fleet_checked fleet-good.json false
+check 'resolved: a failed compose config is refused, though its output would pass' test $? -ne 0
 
 # --- 11. a lane's --down line runs root's copy, and root refuses to run a lane clone's own scripts (card 1672)
 check 'e2e_lane_line prints the line that runs root'"'"'s copy on the clone' \

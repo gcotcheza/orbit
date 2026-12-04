@@ -109,6 +109,28 @@ e2e_lane_resolved_ok() { # COPY — compose's resolved config, JSON on stdin, bu
     [ -z "$bad" ] || { printf '%s\n%s: refusing to build or mount from anything but root'\''s copies there\n' "$bad" "$1" >&2; return 1; }
 }
 
+# The deploy's own policy text, sourced from DEPLOY_LIB, never copied; its A list is the deploy's, not a lane's.
+e2e_lane_fleet_policy_ok() { # COPY TREE PROJECT ENV_FILE — the resolved config, JSON on stdin, breaks no F rule and reaches only TREE, COPY/docker or ENV_FILE
+    local rules kind svc key path real tree docker envf
+    [ -n "${FLEET_COMPOSE_POLICY:-}" ] || { printf 'the fleet compose policy is not loaded; refusing to build\n' >&2; return 1; }
+    rules="$(jq -r --arg app "$3" --arg shared "${FLEET_COMPOSE_SHARED_NETWORKS:-}" "$FLEET_COMPOSE_POLICY")" || { printf 'jq could not apply the fleet compose policy to the resolved config for %s; refusing to build\n' "$1" >&2; return 1; }
+    tree="$(realpath -m -- "$2")" docker="$(realpath -m -- "$1/docker")" envf="$(realpath -m -- "$4")"
+    while IFS=$'\t' read -r kind svc key path; do
+        [ "$kind" != F ] || { printf 'compose %s sets %s, which root'\''s compose does not run (fleet compose policy); refusing to build\n' "$svc" "$key" >&2; return 1; }
+        [ "$kind" = P ] || continue
+        real=''
+        [[ $path != /* ]] || real="$(realpath -m -- "$path")"
+        [[ -n $real && ( "$real/" == "$tree"/* || "$real/" == "$docker"/* || ( $key == volumes && $real == "$envf" ) ) ]] || { printf 'compose %s: %s reaches outside %s, %s and the e2e env file (fleet compose policy); refusing to build\n' "$svc" "$key" "$2" "$docker" >&2; return 1; }
+    done <<<"$rules"
+}
+
+e2e_lane_resolved_checked() { # COPY TREE PROJECT ENV_FILE COMPOSE... — compose's resolved config, read once, passes e2e_lane_resolved_ok and the fleet policy
+    local json
+    json="$("${@:5}" config --format json)" && [[ $json == *[![:space:]]* ]] || { printf 'compose config failed or printed nothing for %s; refusing to build\n' "$1" >&2; return 1; }
+    e2e_lane_resolved_ok "$1" <<<"$json" || return 1
+    e2e_lane_fleet_policy_ok "${@:1:4}" <<<"$json" || return 1
+}
+
 e2e_env_mount_ok() { # BASE FILE — FILE is BASE/<dir>/<file>, and it, its folder, BASE and BASE's parent are root's and no link
     local p ok=0
     case "$2" in

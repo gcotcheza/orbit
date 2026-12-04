@@ -67,6 +67,8 @@ ROOT="$PWD"
 deploy_lib_ready || exit 1
 # shellcheck source=/srv/engineering-standards/scripts/lib/deploy/ledger.sh
 . "${DEPLOY_LIB}/ledger.sh"
+# shellcheck source=/srv/engineering-standards/scripts/lib/deploy/compose.sh
+. "${DEPLOY_LIB}/compose.sh"
 # shellcheck source=scripts/lib/e2e-env.sh
 . "${SCRIPTS}/lib/e2e-env.sh"
 # A lane run is root's copies judging the uid-115 tree beside them, so the two must match.
@@ -432,8 +434,8 @@ checkout_is_live() {
     return 1
 }
 
-# A lane builds, and mounts nginx.conf, only from root's copies, as compose itself resolves them.
-[ -z "${E2E_LANE_TREE:-}" ] || "${COMPOSE[@]}" config --format json | e2e_lane_resolved_ok "$CONFIG_DIR" || exit 1
+# A lane builds, and mounts nginx.conf, only from root's copies, as compose itself resolves them, under the fleet policy.
+[ -z "${E2E_LANE_TREE:-}" ] || e2e_lane_resolved_checked "$CONFIG_DIR" "$ROOT" "$E2E_PROJECT" "$E2E_ENV_MOUNT" "${COMPOSE[@]}" || exit 1
 
 # Built here rather than left to `up` below, because the vendor install is a
 # one-off `docker run` against this tag and nothing else has created it; web

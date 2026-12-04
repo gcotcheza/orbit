@@ -78,9 +78,9 @@ docker() {
             return 1 ;;
         # A lane's resolved config, as compose prints it: root's copies one level above --project-directory.
         *' config --format json '*)
-            local a p='' d=''
-            for a in "$@"; do [ "${p}" = --project-directory ] && d=${a%/repo}; p=$a; done
-            printf '{"services":{"app":{"build":{"context":"%s/docker/app","dockerfile":"Dockerfile"}},"web":{"build":{"context":"%s/docker/web","dockerfile":"Dockerfile"},"volumes":[{"type":"bind","source":"%s/docker/web/nginx.conf","target":"/etc/nginx/nginx.conf"}]}}}\n' "${d}" "${d}" "${d}" ;;
+            local a p='' d='' n=''
+            for a in "$@"; do [ "${p}" = --project-directory ] && d=${a%/repo}; [ "${p}" = -p ] && n=$a; p=$a; done
+            printf '{"name":"%s","services":{"app":{"build":{"context":"%s/docker/app","dockerfile":"Dockerfile"}},"web":{"build":{"context":"%s/docker/web","dockerfile":"Dockerfile"},"volumes":[{"type":"bind","source":"%s/docker/web/nginx.conf","target":"/etc/nginx/nginx.conf"}]}}}\n' "${n}" "${d}" "${d}" "${d}" ;;
         *' down -v --remove-orphans '*) echo FAKE-DOWN-ERROR >&2; return "${FAKE_DOWN_EXIT:-0}" ;;
         # FAKE_PASS: one network, and the web container's address is what the app resolves.
         *' network ls '*) [ -z "${FAKE_PASS:-}" ] || echo orbit-e2e_default ;;
