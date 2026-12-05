@@ -215,6 +215,9 @@ step 'Decisions (W7, decisions-check.sh)'
 # First because cheapest: a host read of the canonical clone, like the T9 step, and not vendored.
 DECISIONS_GIT="$GIT" bash /srv/engineering-standards/scripts/decisions-check.sh "$here"
 
+step 'The test-scope declaration (scripts/test-scope-test.sh)'
+DEPLOY_LIB="$DEPLOY_LIB" bash -- "$here/scripts/test-scope-test.sh" "$here/.fleet/test-scope"
+
 step 'Unzip deleted after every apk change (dockerfile-unzip-check.sh)'
 # A host read of the canonical clone, like the W7 step. docs/DECISIONS.md, composer-extracts-with-ziparchive-not-unzip
 sh /srv/engineering-standards/scripts/dockerfile-unzip-check.sh --stages 1 "$here/docker/app/Dockerfile"

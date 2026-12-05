@@ -11,7 +11,8 @@
 #
 # It never reads /var/www/orbit, never runs docker and never runs gh. It runs as
 # root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
-# beside this tree, in its lane, never loose in the shared scratch root.
+# beside this tree, in its lane, never loose in the shared scratch root, and is taken
+# from one sealed copy of scripts/ and of the lib (lib/gate/harness-copy.sh).
 #
 # `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; `--slot <n> <dir>` runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
@@ -45,8 +46,13 @@ deploy_lib_ready || exit 1
 . "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
+# shellcheck source=scripts/lib/gate/harness-copy.sh
+. "${SCRIPT_DIR}/lib/gate/harness-copy.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
 trap 'rm -rf "${WORK:?}"' EXIT
+PRISTINE="${WORK}/pristine"
+PRISTINE_LIB="${WORK}/pristine-lib"
+harness_copy "${SCRIPT_DIR}" "${PRISTINE}" && harness_copy "${DEPLOY_LIB}" "${PRISTINE_LIB}" || exit 1
 HARNESS_TIMEOUT=600
 missed=0
 n=0
@@ -84,21 +90,21 @@ run_mutant() {
     mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
     dir="${WORK}/${n}"
     mkdir -p "${dir}"
-    cp -r "${SCRIPT_DIR}" "${dir}/scripts"
+    cp -r "${PRISTINE}" "${dir}/scripts" && chmod -R u+w "${dir}/scripts" || exit "${MUTANT_STOP}"
     harness="${dir}/scripts/$(mutant_harness "${target}")"
     case ${harness##*/} in
         deploy-lib-test.sh | check-test.sh) harness_args=("${dir}") ;;
         *)
             # Laid where fleet-deploy lays it, so a mutant can break the lib there.
             mkdir -p "${dir}/scripts/lib/deploy"
-            cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
+            cp "${PRISTINE_LIB}"/*.sh "${dir}/scripts/lib/deploy/" && chmod u+w "${dir}/scripts/lib/deploy/"*.sh || exit "${MUTANT_STOP}"
             ;;
     esac
     sed -i "${expr}" "${dir}/scripts/${target}" || { printf 'BROKEN %s: sed failed\n' "${name}"; missed=$((missed + 1)); return; }
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
-    if cmp -s "${SCRIPT_DIR}/${target}" "${dir}/scripts/${target}" \
-        || { [ ! -e "${SCRIPT_DIR}/${target}" ] && cmp -s "${DEPLOY_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
+    if cmp -s "${PRISTINE}/${target}" "${dir}/scripts/${target}" \
+        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
         printf 'BROKEN %s: the mutation changed nothing in %s\n' "${name}" "${target}"
         missed=$((missed + 1))
         return
@@ -203,6 +209,9 @@ mutant 'a run line runs another case'"'"'s deploy.sh' deploy-test.sh \
 mutant 'a case the list does not name is laid' deploy-test-cases.txt \
     '/^usage$/d' \
     'the cases laid here and those scripts/deploy-test-cases.txt lists differ'
+mutant 'the docker fake runs an exec naming no service' test-bin/deploy/docker \
+    "/^            \*) printf 'no such service: /d" \
+    'the docker fake refuses an exec naming no service, as compose does'
 mutant 'a root dir of any owner or mode passes' lib/gate/deploy-test-guards.sh \
     's/ \&\& \[ "\$(\/usr\/bin\/stat -c .%u %a. -- "\$1")" = "0 \$2" \]$//' \
     'a directory another uid owns is not root'"'"'s' 'a root directory of another mode is not the one asked for' \
@@ -316,6 +325,21 @@ mutant 'the wipe stops checking its parent' lib/gate/deploy-test-guards.sh \
 mutant 'the wipe stops checking its root' lib/gate/deploy-test-guards.sh \
     's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$1" 755; then/' \
     'a caller'"'"'s wipe refuses a root that is not mode 700, and leaves it'
+guards_mutant 'a harness copy may land on an existing dir' lib/gate/harness-copy.sh \
+    's|/usr/bin/mkdir -- "\$2"|/usr/bin/mkdir -p -- "$2"|' \
+    'a harness copy onto a dir that exists is refused'
+guards_mutant 'a harness copy holding a symbolic link passes' lib/gate/harness-copy.sh \
+    's| -type l -print -quit | -false |' \
+    'a harness copy holding a symbolic link is refused'
+guards_mutant 'a writable harness copy passes' lib/gate/harness-copy.sh \
+    's| -perm /222 -print -quit | -false |' \
+    'a harness copy with a writable file is refused'
+guards_mutant 'a harness copy another uid owns passes' lib/gate/harness-copy.sh \
+    's| ! -user "\${HARNESS_COPY_OWNER}" | -false |' \
+    'a harness copy another uid owns is refused'
+guards_mutant 'a harness copy that differs from its source passes' lib/gate/harness-copy.sh \
+    's|^    if ! /usr/bin/diff -rq |    if ! true |' \
+    'a harness copy whose source changed since is refused'
 mutant 'wipe_root refusal loses its recovery hint' lib/gate/deploy-test-guards.sh \
     's/so it is left for a person: count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
     'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
@@ -340,6 +364,9 @@ mutant 'the gate never runs the deploy-test cases that refuse root' check.sh \
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
+mutant 'a copy the app user owns is run' lib/deploy/summary.sh \
+    '/stat -L -c %u "\$f"/d' \
+    'a copy the app user owns refuses before anything runs'
 mutant 'the repository falls back to nothing' lib/deploy/resolve.sh \
     '/FLEET_DEPLOY_REPO is unset/d' \
     'no FLEET_DEPLOY_REPO is refused, never read off the checkout'
@@ -359,6 +386,10 @@ deploy_test_mutant 'the check gate never arms the ledger' check.sh \
 mutant 'the browser gate never arms the ledger' e2e.sh \
     '/^gate_ledger_arm$/d' \
     'e2e.sh never arms the ledger'
+# Past it, e2e.sh's .env step runs as uid 115 in a 0700 case dir 65534 owns, which it cannot write, and exits 1.
+mutant 'the browser gate runs a tree uid 115 does not own' e2e.sh \
+    '/^e2e_refuse_foreign_owner "\$ROOT" "\$APP_UID" || fail /d' \
+    'a tree owned by neither root nor 115 is refused for its owner before docker is asked anything'
 mutant 'a dirty checkout is allowed' lib/deploy/preflight.sh \
     's/^refuse_if_dirty() {/refuse_if_dirty() { return 0;/' \
     'a dirty checkout is refused'

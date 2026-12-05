@@ -441,6 +441,19 @@ contains "the checkout's own copy refuses and names fleet-deploy" "${OUT}" \
     "is at or inside ROOT ${ROOT}, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
 
+# Only the case dir is handed to 65534, which cannot reach it through the 0700 run root; everything root runs stays root's.
+fixture app-owned
+dt_dir_is_roots /srv/deploy-test/orbit 700 || { fail 'the run root is not root 0700, so no case dir is handed to another uid'; exit 1; }
+/usr/bin/chown 65534 /srv/deploy-test/orbit/app-owned || { fail 'the app-owned case dir could not be handed to 65534'; exit 1; }
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/app-owned/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/app-owned/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+contains 'a copy the app user owns refuses before anything runs' "${OUT}" \
+    "REFUSED: /srv/deploy-test/orbit/app-owned is not owned by root, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
+equals 'and the app-owned copy exits' "${RUN_RC}" 1
+equals 'and it asks gh nothing' "$(logged gh.argv)" ''
+
 fixture no-repo
 FLEET_REPO=''
 deploy_ready
@@ -770,6 +783,21 @@ equals 'and the baseline comes before the verification' \
     "$(logged verify.argv | tr '\n' '|')" '--before|--backend-only|'
 equals 'and each call names the checkout being deployed, not the battery default' \
     "$(logged verify.env | sort -u)" "ORBIT_DIR=${ROOT}"
+
+# --- 6b. the docker fake refuses an exec naming no service, as compose does -----
+fixture docker-service
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/docker-service/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/docker-service/bin/docker compose --project-directory "${ROOT}" -p orbit exec -T php true 2>&1)"; deploy_done
+contains 'the docker fake refuses an exec naming no service, as compose does' "${OUT}" 'no such service: php'
+equals 'and exits 2 for it' "${RUN_RC}" 2
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/docker-service/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/docker-service/bin/docker compose --project-directory "${ROOT}" -p orbit exec -T app true 2>&1)"; deploy_done
+equals 'the docker fake lets an exec naming app through' "${RUN_RC}" 0
+absent 'and refuses nothing there' "${OUT}" 'no such service'
 
 # --- 7. each moved file turns its own step on --------------------------------
 fixture moved-composer composer
@@ -1228,6 +1256,29 @@ if grep -qE "trap .*gate_record.* EXIT" "${CHECK_SH}" "${E2E_SH}"; then
 else
     pass 'neither gate records from an EXIT trap'
 fi
+
+# --- 11b. the browser gate refuses a tree uid 115 does not own, before docker -----
+# The committed e2e.sh, root's, in a case dir only 65534 owns; its ledger arm reaches the fake git-as.
+fixture e2e-preflight
+install -m 0755 "${SCRIPT_DIR}/e2e.sh" "${CASE}/scripts/e2e.sh"
+: >"${CASE}/e2e-ledger"
+dt_dir_is_roots /srv/deploy-test/orbit 700 || { fail 'the run root is not root 0700, so no case dir is handed to another uid'; exit 1; }
+chmod 0700 /srv/deploy-test/orbit/e2e-preflight || { fail 'the e2e-preflight case dir could not be made 0700'; exit 1; }
+/usr/bin/chown 65534 /srv/deploy-test/orbit/e2e-preflight || { fail 'the e2e-preflight case dir could not be handed to 65534'; exit 1; }
+deploy_ready
+OUT="$(deploy_env; unset E2E_LANE_TREE DEPLOY_LIB_TEST_CLONE
+    GATE_LEDGER=/srv/deploy-test/orbit/e2e-preflight/e2e-ledger \
+    PATH=/srv/deploy-test/orbit/e2e-preflight/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/e2e-preflight/scripts/e2e.sh 2>&1)"; deploy_done
+contains 'a tree owned by neither root nor 115 is refused for its owner before docker is asked anything' "${OUT}" \
+    'this tree must be owned by uid 115'
+contains 'and the refusal names the owner it found' "${OUT}" \
+    '/srv/deploy-test/orbit/e2e-preflight is owned by uid 65534'
+equals 'and the refused browser gate exits' "${RUN_RC}" 1
+equals 'and docker is asked nothing' "$(logged docker.argv)" ''
+equals 'and its ledger arm asked only the fake git-as' "$(logged git-as.argv)" \
+    'orbit -C /srv/deploy-test/orbit/e2e-preflight rev-parse HEAD'
+equals 'and the ledger holds no line for a refused tree' "$(wc -l <"${CASE}/e2e-ledger")" '0'
 
 # --- 12. the ledger writer ----------------------------------------------------
 fixture ledger-writer

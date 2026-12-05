@@ -4,8 +4,7 @@
 #
 #   bash scripts/deploy-test-nonroot.sh     as any user but root
 #
-# rollback-record runs here. app-owned and e2e-preflight need root to chown a tree that
-# root then runs, so they run nowhere until a harness without that shape exists.
+# rollback-record runs here; app-owned and e2e-preflight are back in scripts/deploy-test.sh.
 set -uo pipefail
 [ "$(id -u)" -ne 0 ] || { printf 'deploy-test-nonroot: REFUSED: run as a user other than root.\n' >&2; exit 1; }
 umask 022

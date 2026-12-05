@@ -2,22 +2,26 @@
 # Guards scripts/lib/gate/deploy-lib.sh, lane-work-dir.sh and deploy-mutants.sh's --slot mode.
 # docs/DECISIONS.md, deploy-lib-is-not-vendored and gate-work-dir-in-the-lane
 #
-#   bash scripts/deploy-lib-test.sh <tree>    as root, over the tree whose scripts/ it judges
+#   bash scripts/deploy-lib-test.sh <tree>    as root or any other user, over the tree whose scripts/ it judges
+#
+# The seam cases run as root only: their fixtures commit through the fleet hook as root and
+# drop to nobody with runuser. Any other user runs the rest and says the seam cases did not run.
 set -uo pipefail
 
-if [ "$(id -u)" -ne 0 ]; then
-    printf 'deploy-lib-test.sh: runs only as root: the gate does, and the seam cases drop to nobody\n' >&2
-    exit 1
-fi
 [ $# -eq 1 ] && [ -d "$1/scripts" ] || { printf 'usage: deploy-lib-test.sh <tree with a scripts/ directory>\n' >&2; exit 2; }
 TREE="$(cd -- "$1" && pwd -P)"
-SCRIPTS="${TREE}/scripts"
 
+# shellcheck source=scripts/lib/gate/harness-copy.sh
+. "${TREE}/scripts/lib/gate/harness-copy.sh"
+WORK="$(mktemp -d)"
+trap 'harness_copy_remove "${WORK:?}"' EXIT
+chmod 755 "${WORK}"
+SCRIPTS="${WORK}/scripts"
+harness_copy "${TREE}/scripts" "${SCRIPTS}" || exit 1
 # shellcheck source=scripts/lib/gate/deploy-lib.sh
 . "${SCRIPTS}/lib/gate/deploy-lib.sh"
-WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK:?}"' EXIT
-chmod 755 "${WORK}"
+LIB_COPY="${WORK}/deploy-lib"
+harness_copy "${DEPLOY_LIB}" "${LIB_COPY}" || exit 1
 HELPER="${WORK}/deploy-lib.sh"
 cp "${SCRIPTS}/lib/gate/deploy-lib.sh" "${HELPER}"
 chmod 644 "${HELPER}"
@@ -61,111 +65,115 @@ ready() {
 
 rc_of() { printf '%s\n' "$1" | tail -1 | cut -d' ' -f1; }
 
-# Every fixture commit runs the fleet pre-commit hook: no commit-tree, no hook-off flag (S1, ES backlog 265).
-fixture_commit() { git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "$2"; }
+if [ "${EUID}" -eq 0 ]; then
+    # Every fixture commit runs the fleet pre-commit hook: no commit-tree, no hook-off flag (S1, ES backlog 265).
+    fixture_commit() { git -C "$1" -c user.name=t -c user.email=t@example.invalid commit -q --allow-empty -m "$2"; }
 
-# <kind> same|moved, built once as root and copied per case; moved puts origin/main one commit past HEAD.
-fixture_template() {
-    local dir="${WORK}/.template-$1"
-    [ -d "${dir}" ] && return 0
-    mkdir -p "${dir}/scripts/lib/deploy"
-    cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
-    git init -q -b main "${dir}" && git -C "${dir}" add scripts/lib/deploy && fixture_commit "${dir}" one || return 1
-    if [ "$1" = moved ]; then
-        fixture_commit "${dir}" two && git -C "${dir}" update-ref refs/remotes/origin/main HEAD \
-            && git -C "${dir}" update-ref refs/heads/main HEAD~1
-    else
-        git -C "${dir}" update-ref refs/remotes/origin/main HEAD
-    fi
-}
+    # <kind> same|moved, built once as root and copied per case; moved puts origin/main one commit past HEAD.
+    fixture_template() {
+        local dir="${WORK}/.template-$1"
+        [ -d "${dir}" ] && return 0
+        mkdir -p "${dir}/scripts/lib/deploy"
+        cp "${LIB_COPY}"/*.sh "${dir}/scripts/lib/deploy/" && chmod u+w "${dir}/scripts/lib/deploy/"*.sh || return 1
+        git init -q -b main "${dir}" && git -C "${dir}" add scripts/lib/deploy && fixture_commit "${dir}" one || return 1
+        if [ "$1" = moved ]; then
+            fixture_commit "${dir}" two && git -C "${dir}" update-ref refs/remotes/origin/main HEAD \
+                && git -C "${dir}" update-ref refs/heads/main HEAD~1
+        else
+            git -C "${dir}" update-ref refs/remotes/origin/main HEAD
+        fi
+    }
 
-# <dir> [kind]: a nobody-owned clone the seam can name
-fake_clone() {
-    fixture_template "${2:-same}" || { fail "the ${2:-same} fixture did not commit"; return 1; }
-    cp -a "${WORK}/.template-${2:-same}" "$1" && chown -R nobody "$1"
-}
+    # <dir> [kind]: a nobody-owned clone the seam can name
+    fake_clone() {
+        fixture_template "${2:-same}" || { fail "the ${2:-same} fixture did not commit"; return 1; }
+        cp -a "${WORK}/.template-${2:-same}" "$1" && chown -R nobody "$1"
+    }
 
-# The route fake_clone commits by is the hook's: a planted token is refused there, unprinted.
-PROBE="${WORK}/.hook-probe"
-PROBE_TOKEN="ghp_$(tr -dc A-Za-z0-9 </dev/urandom | head -c36)"
-git init -q -b main "${PROBE}" && printf 'token=%s\n' "${PROBE_TOKEN}" >"${PROBE}/probe.txt" && git -C "${PROBE}" add probe.txt
-PROBE_OUT="$(fixture_commit "${PROBE}" probe 2>&1)"; PROBE_RC=$?
-[ "${PROBE_RC}" -ne 0 ] && ! git -C "${PROBE}" rev-parse -q --verify HEAD >/dev/null \
-    && pass 'fixture_commit runs the fleet hook: a planted token is refused and nothing is committed' \
-    || fail "fixture_commit committed a planted token (rc ${PROBE_RC}), so the fixtures skip the hook"
-contains 'and the hook said so' "${PROBE_OUT//${PROBE_TOKEN}/<token>}" 'BLOCKED'
-case "${PROBE_OUT}" in *"${PROBE_TOKEN}"*) fail 'the hook printed the token it caught' ;; *) pass 'the hook did not print the token' ;; esac
+    # The route fake_clone commits by is the hook's: a planted token is refused there, unprinted.
+    PROBE="${WORK}/.hook-probe"
+    PROBE_TOKEN="ghp_$(tr -dc A-Za-z0-9 </dev/urandom | head -c36)"
+    git init -q -b main "${PROBE}" && printf 'token=%s\n' "${PROBE_TOKEN}" >"${PROBE}/probe.txt" && git -C "${PROBE}" add probe.txt
+    PROBE_OUT="$(fixture_commit "${PROBE}" probe 2>&1)"; PROBE_RC=$?
+    [ "${PROBE_RC}" -ne 0 ] && ! git -C "${PROBE}" rev-parse -q --verify HEAD >/dev/null \
+        && pass 'fixture_commit runs the fleet hook: a planted token is refused and nothing is committed' \
+        || fail "fixture_commit committed a planted token (rc ${PROBE_RC}), so the fixtures skip the hook"
+    contains 'and the hook said so' "${PROBE_OUT//${PROBE_TOKEN}/<token>}" 'BLOCKED'
+    case "${PROBE_OUT}" in *"${PROBE_TOKEN}"*) fail 'the hook printed the token it caught' ;; *) pass 'the hook did not print the token' ;; esac
 
-STANDIN="${WORK}/standin"
-mkdir -p "${STANDIN}"
-for f in summary.sh resolve.sh ledger.sh preflight.sh compose.sh; do printf 'true\n' >"${STANDIN}/${f}"; done
+    STANDIN="${WORK}/standin"
+    mkdir -p "${STANDIN}"
+    for f in summary.sh resolve.sh ledger.sh preflight.sh compose.sh; do printf 'true\n' >"${STANDIN}/${f}"; done
 
-OUT="$(ready root DEPLOY_LIB="${STANDIN}")"
-equals 'an exported DEPLOY_LIB is ignored: the lib is root'"'"'s clone, and it is ready' \
-    "$(printf '%s\n' "${OUT}" | tail -1)" "0 ${DEPLOY_LIB_CLONE}/scripts/lib/deploy"
+    OUT="$(ready root DEPLOY_LIB="${STANDIN}")"
+    equals 'an exported DEPLOY_LIB is ignored: the lib is root'"'"'s clone, and it is ready' \
+        "$(printf '%s\n' "${OUT}" | tail -1)" "0 ${DEPLOY_LIB_CLONE}/scripts/lib/deploy"
 
-fake_clone "${WORK}/clone-same"
-fake_clone "${WORK}/clone-moved" moved
+    fake_clone "${WORK}/clone-same"
+    fake_clone "${WORK}/clone-moved" moved
 
-OUT="$(ready nobody DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
-contains 'the test seam outside the harness is refused' "${OUT}" 'REFUSED: DEPLOY_LIB_TEST_CLONE is set'
-equals 'and the refusal is a failure' "$(rc_of "${OUT}")" 1
+    OUT="$(ready nobody DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
+    contains 'the test seam outside the harness is refused' "${OUT}" 'REFUSED: DEPLOY_LIB_TEST_CLONE is set'
+    equals 'and the refusal is a failure' "$(rc_of "${OUT}")" 1
 
-OUT="$(ready root DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
-contains 'root has the test seam refused, harness or not' "${OUT}" 'REFUSED: DEPLOY_LIB_TEST_CLONE is set'
-equals 'and that root refusal is a failure' "$(rc_of "${OUT}")" 1
+    OUT="$(ready root DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
+    contains 'root has the test seam refused, harness or not' "${OUT}" 'REFUSED: DEPLOY_LIB_TEST_CLONE is set'
+    equals 'and that root refusal is a failure' "$(rc_of "${OUT}")" 1
 
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
-equals 'the harness, unprivileged, reaches a clean clone on its origin/main' \
-    "$(printf '%s\n' "${OUT}" | tail -1)" "0 ${WORK}/clone-same/scripts/lib/deploy"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-same")"
+    equals 'the harness, unprivileged, reaches a clean clone on its origin/main' \
+        "$(printf '%s\n' "${OUT}" | tail -1)" "0 ${WORK}/clone-same/scripts/lib/deploy"
 
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-moved")"
-contains 'a clone whose HEAD is not its origin/main is refused' "${OUT}" \
-    "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/clone-moved is at"
-equals 'and that refusal is a failure' "$(rc_of "${OUT}")" 1
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-moved")"
+    contains 'a clone whose HEAD is not its origin/main is refused' "${OUT}" \
+        "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/clone-moved is at"
+    equals 'and that refusal is a failure' "$(rc_of "${OUT}")" 1
 
-mkdir -p "${WORK}/fakebin"
-printf '#!/bin/sh\ncase "$1" in --no-optional-locks) exit 0 ;; esac\necho deadbeef\n' >"${WORK}/fakebin/git"
-chmod 755 "${WORK}/fakebin/git"
-OUT="$(ready nobody PATH="${WORK}/fakebin:${PATH}" DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-moved")"
-contains 'a git first in PATH cannot vouch for a clone off its origin/main' "${OUT}" \
-    "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/clone-moved is at"
+    mkdir -p "${WORK}/fakebin"
+    printf '#!/bin/sh\ncase "$1" in --no-optional-locks) exit 0 ;; esac\necho deadbeef\n' >"${WORK}/fakebin/git"
+    chmod 755 "${WORK}/fakebin/git"
+    OUT="$(ready nobody PATH="${WORK}/fakebin:${PATH}" DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-moved")"
+    contains 'a git first in PATH cannot vouch for a clone off its origin/main' "${OUT}" \
+        "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/clone-moved is at"
 
-mkdir -p "${WORK}/nogit/scripts/lib"
-cp -r "${WORK}/clone-same/scripts/lib/deploy" "${WORK}/nogit/scripts/lib/"
-chown -R nobody "${WORK}/nogit"
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/nogit")"
-contains 'a clone with no .git is refused' "${OUT}" \
-    "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/nogit is at nothing"
-equals 'and the no-.git refusal is a failure' "$(rc_of "${OUT}")" 1
+    mkdir -p "${WORK}/nogit/scripts/lib"
+    cp -r "${WORK}/clone-same/scripts/lib/deploy" "${WORK}/nogit/scripts/lib/"
+    chown -R nobody "${WORK}/nogit"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/nogit")"
+    contains 'a clone with no .git is refused' "${OUT}" \
+        "REFUSED: the deploy lib is not what a deploy reads: ${WORK}/nogit is at nothing"
+    equals 'and the no-.git refusal is a failure' "$(rc_of "${OUT}")" 1
 
-fake_clone "${WORK}/clone-modified"
-printf '# local edit\n' >>"${WORK}/clone-modified/scripts/lib/deploy/preflight.sh"
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-modified")"
-contains 'a lib with a modified tracked file is refused' "${OUT}" \
-    "REFUSED: the deploy lib in ${WORK}/clone-modified differs from its origin/main"
-equals 'and the modified-lib refusal is a failure' "$(rc_of "${OUT}")" 1
+    fake_clone "${WORK}/clone-modified"
+    printf '# local edit\n' >>"${WORK}/clone-modified/scripts/lib/deploy/preflight.sh"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-modified")"
+    contains 'a lib with a modified tracked file is refused' "${OUT}" \
+        "REFUSED: the deploy lib in ${WORK}/clone-modified differs from its origin/main"
+    equals 'and the modified-lib refusal is a failure' "$(rc_of "${OUT}")" 1
 
-fake_clone "${WORK}/clone-untracked"
-printf 'true\n' >"${WORK}/clone-untracked/scripts/lib/deploy/extra.sh"
-chown nobody "${WORK}/clone-untracked/scripts/lib/deploy/extra.sh"
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-untracked")"
-contains 'a lib with an untracked file is refused' "${OUT}" \
-    "REFUSED: the deploy lib in ${WORK}/clone-untracked differs from its origin/main"
-equals 'and the untracked-lib refusal is a failure' "$(rc_of "${OUT}")" 1
+    fake_clone "${WORK}/clone-untracked"
+    printf 'true\n' >"${WORK}/clone-untracked/scripts/lib/deploy/extra.sh"
+    chown nobody "${WORK}/clone-untracked/scripts/lib/deploy/extra.sh"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-untracked")"
+    contains 'a lib with an untracked file is refused' "${OUT}" \
+        "REFUSED: the deploy lib in ${WORK}/clone-untracked differs from its origin/main"
+    equals 'and the untracked-lib refusal is a failure' "$(rc_of "${OUT}")" 1
 
-fake_clone "${WORK}/clone-badindex"
-printf 'not an index\n' >"${WORK}/clone-badindex/.git/index"
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-badindex")"
-contains 'a git status that fails is refused' "${OUT}" "REFUSED: git status failed in ${WORK}/clone-badindex"
-equals 'and the failed-status refusal is a failure' "$(rc_of "${OUT}")" 1
+    fake_clone "${WORK}/clone-badindex"
+    printf 'not an index\n' >"${WORK}/clone-badindex/.git/index"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-badindex")"
+    contains 'a git status that fails is refused' "${OUT}" "REFUSED: git status failed in ${WORK}/clone-badindex"
+    equals 'and the failed-status refusal is a failure' "$(rc_of "${OUT}")" 1
 
-fake_clone "${WORK}/clone-nocompose"
-rm -f "${WORK}/clone-nocompose/scripts/lib/deploy/compose.sh"
-OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-nocompose")"
-contains 'a lib missing compose.sh, which deploy.sh sources, is refused' "${OUT}" \
-    "The deploy lib is not here: ${WORK}/clone-nocompose/scripts/lib/deploy/compose.sh is missing or empty"
-equals 'and the missing-file refusal is a failure' "$(rc_of "${OUT}")" 1
+    fake_clone "${WORK}/clone-nocompose"
+    rm -f "${WORK}/clone-nocompose/scripts/lib/deploy/compose.sh"
+    OUT="$(ready nobody DEPLOY_LIB_HARNESS=deploy-lib-test DEPLOY_LIB_TEST_CLONE="${WORK}/clone-nocompose")"
+    contains 'a lib missing compose.sh, which deploy.sh sources, is refused' "${OUT}" \
+        "The deploy lib is not here: ${WORK}/clone-nocompose/scripts/lib/deploy/compose.sh is missing or empty"
+    equals 'and the missing-file refusal is a failure' "$(rc_of "${OUT}")" 1
+else
+    printf 'not run as %s: the seam cases, which need root to commit their fixtures and drop to nobody\n' "$(id -un)"
+fi
 
 # The gates ask deploy_lib_ready before they source the ledger, and from DEPLOY_LIB only.
 for script in check.sh e2e.sh; do
@@ -200,10 +208,10 @@ equals 'no vendored copy of the lib is back in this repository' \
     "$([ -e "${SCRIPTS}/lib/deploy" ] && echo present || echo absent)" absent
 
 # fleet-deploy refuses a service key off the lib's compose allowlist (cap_add, network_mode among them).
-ALLOWED="$(sed -n 's/.*(keys\[\] | fleet_off(\[\([^]]*\)\]) | "A\\t\\(\$s)\\t\\(\.)").*/\1/p' "${DEPLOY_LIB}/compose.sh" | tr -d ' "' | tr ',' '\n' | sort)"
+ALLOWED="$(sed -n 's/.*(keys\[\] | fleet_off(\[\([^]]*\)\]) | "A\\t\\(\$s)\\t\\(\.)").*/\1/p' "${LIB_COPY}/compose.sh" | tr -d ' "' | tr ',' '\n' | sort)"
 case $'\n'"${ALLOWED}"$'\n' in
     *$'\nuser\n'*) pass 'the lib'"'"'s compose allowlist was read, and it lists user' ;;
-    *) fail "the lib's compose allowlist was not read from ${DEPLOY_LIB}/compose.sh: [${ALLOWED}]" ;;
+    *) fail "the lib's compose allowlist was not read from ${LIB_COPY}/compose.sh: [${ALLOWED}]" ;;
 esac
 OFF_LIST="$(python3 -I -c '
 import sys, yaml
@@ -245,7 +253,7 @@ work_dir() { # <scratch root> <tree> -> stdout and stderr, then "rc=<rc>"
 out="$(work_dir "${SCRATCH}" "${LANE_TREE}")"
 made="${out%%$'\n'*}"
 equals 'a tree in a lane gets its work dir in that lane' "$(dirname -- "${made}"):${out##*$'\n'}" "${SCRATCH}/lane:rc=0"
-equals 'and it is a root 700 orbit-probe dir' "$(stat -c '%U %a' -- "${made}" 2>&1) ${made##*/}" "root 700 orbit-probe.${made##*.}"
+equals 'and it is its runner'"'"'s 700 orbit-probe dir' "$(stat -c '%U %a' -- "${made}" 2>&1) ${made##*/}" "$(id -un) 700 orbit-probe.${made##*.}"
 out="$(work_dir "${SCRATCH}" "${SCRATCH}/loose")"
 contains 'a tree directly in the scratch root is refused' "${out}" "REFUSED: ${SCRATCH}/loose sits directly in the shared scratch root ${SCRATCH}"
 equals 'and that refusal exits 1 and makes nothing' "${out##*$'\n'}:$(find "${SCRATCH}" -maxdepth 1 -name 'orbit-probe.*' | wc -l)" 'rc=1:0'
@@ -258,13 +266,17 @@ contains 'and so is a scratch root named through a symlink' \
 
 # Each caller asks the helper; a fake mktemp records where it was asked and stops the script there.
 cp "${SCRIPTS}/deploy-mutants.sh" "${SCRIPTS}/e2e-gate-test.sh" "${LANE_TREE}/scripts/"
-cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${LANE_TREE}/scripts/lib/gate/"
+cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${SCRIPTS}/lib/gate/harness-copy.sh" "${LANE_TREE}/scripts/lib/gate/"
 printf 'DEPLOY_LIB=%s/no-lib\ndeploy_lib_ready() { :; }\n' "${WORK}" >"${LANE_TREE}/scripts/lib/gate/deploy-lib.sh"
 : >"${LANE_TREE}/scripts/lib/gate/run-capped.sh"
 : >"${LANE_TREE}/scripts/lib/gate/mutant-verdict.sh"
 printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>"%s"\nexit 1\n' "${WORK}/mktemp.argv" >"${WORK}/fake-bin/mktemp"
 chmod 755 "${WORK}/fake-bin/mktemp"
 for harness in deploy-mutants e2e-gate-test; do
+    if [ "${harness}" = e2e-gate-test ] && [ "${EUID}" -ne 0 ]; then
+        printf 'not run as %s: e2e-gate-test.sh refuses any user but root before it makes its work dir\n' "$(id -un)"
+        continue
+    fi
     : >"${WORK}/mktemp.argv"
     env PATH="${WORK}/fake-bin:${PATH}" bash -- "${LANE_TREE}/scripts/${harness}.sh" >/dev/null 2>&1
     equals "${harness}.sh makes its work dir in the tree's lane" \

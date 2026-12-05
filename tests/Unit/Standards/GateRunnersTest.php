@@ -15,6 +15,7 @@ final class GateRunnersTest extends TestCase
 {
     private const ORDER = [
         'decisions',
+        'the test-scope declaration',
         'unzip deleted after every apk change',
         'shellcheck',
         'overlay',
