@@ -2,6 +2,7 @@
 # A line starting with - is a case that left the root-run suite; the suite prints those by name.
 # decision: deploy-test-runs-literal-paths-under-one-root
 inside-root
+app-owned
 no-repo
 export-elsewhere
 no-lib
@@ -63,6 +64,7 @@ failing-step
 failing-verify
 checkout-ahead
 main-moves-late
+e2e-preflight
 ledger-writer
 health-immediate
 health-slow
@@ -123,6 +125,4 @@ fm-vhost-unnoted
 fm-vhost-nodiff
 fm-lock
 hand-lock
--app-owned        root chowns the copy it then runs; no non-root home yet
--e2e-preflight    a sed-edited e2e.sh in a tree chowned to 65534 and 115; no non-root home yet
 -rollback-record  sed-edited runbook blocks; runs in scripts/deploy-test-nonroot.sh

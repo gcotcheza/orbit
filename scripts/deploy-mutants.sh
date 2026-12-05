@@ -361,6 +361,9 @@ mutant 'the gate never runs the deploy-test cases that refuse root' check.sh \
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
+mutant 'a copy the app user owns is run' lib/deploy/summary.sh \
+    '/stat -L -c %u "\$f"/d' \
+    'a copy the app user owns refuses before anything runs'
 mutant 'the repository falls back to nothing' lib/deploy/resolve.sh \
     '/FLEET_DEPLOY_REPO is unset/d' \
     'no FLEET_DEPLOY_REPO is refused, never read off the checkout'
@@ -380,6 +383,10 @@ deploy_test_mutant 'the check gate never arms the ledger' check.sh \
 mutant 'the browser gate never arms the ledger' e2e.sh \
     '/^gate_ledger_arm$/d' \
     'e2e.sh never arms the ledger'
+# Past it, e2e.sh's .env step runs as uid 115 in a 0700 case dir 65534 owns, which it cannot write, and exits 1.
+mutant 'the browser gate runs a tree uid 115 does not own' e2e.sh \
+    '/^e2e_refuse_foreign_owner "\$ROOT" "\$APP_UID" || fail /d' \
+    'a tree owned by neither root nor 115 is refused for its owner before docker is asked anything'
 mutant 'a dirty checkout is allowed' lib/deploy/preflight.sh \
     's/^refuse_if_dirty() {/refuse_if_dirty() { return 0;/' \
     'a dirty checkout is refused'
