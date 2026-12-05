@@ -27,6 +27,20 @@ all_red() {
     done
 }
 
+# The suite that scores a mutant of <target>; guards_mutant and deploy_test_mutant set the two flags.
+mutant_harness() { # <target>
+    local h=deploy-test.sh
+    [ "$1" = verify.sh ] && h=verify-test.sh
+    [ "$1" = lib/gate/deploy-test-guards.sh ] && h=deploy-test-guards-test.sh
+    [ -z "${GUARDS_HARNESS:-}" ] || h=deploy-test-guards-test.sh
+    if [ "$1" = lib/gate/deploy-lib.sh ]; then
+        h=deploy-lib-test.sh
+    elif [ "$1" = check.sh ] && [ -z "${DEPLOY_TEST_HARNESS:-}" ]; then
+        h=check-test.sh
+    fi
+    printf '%s\n' "${h}"
+}
+
 # One row per expected check; returns 0 caught, 1 missed, MUTANT_STOP when the test broke instead of judging.
 mutant_verdict() { # <name> <log> <rc> <expected check...>
     local name=$1 log=$2 rc=$3 expect red missed=0

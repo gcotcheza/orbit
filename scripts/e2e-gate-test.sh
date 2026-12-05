@@ -76,6 +76,11 @@ docker() {
             [ -z "${FAKE_UP_EXIT:-}" ] || exit "${FAKE_UP_EXIT}"
             [ -z "${FAKE_PASS:-}" ] || return 0
             return 1 ;;
+        # A lane's resolved config, as compose prints it: root's copies one level above --project-directory.
+        *' --profile * config --no-env-resolution --format json '*)
+            local a p='' d='' n=''
+            for a in "$@"; do [ "${p}" = --project-directory ] && d=${a%/repo}; [ "${p}" = -p ] && n=$a; p=$a; done
+            printf '{"name":"%s","services":{"app":{"build":{"context":"%s/docker/app","dockerfile":"Dockerfile"}},"web":{"build":{"context":"%s/docker/web","dockerfile":"Dockerfile"},"volumes":[{"type":"bind","source":"%s/docker/web/nginx.conf","target":"/etc/nginx/nginx.conf"}]}}}\n' "${n}" "${d}" "${d}" "${d}" ;;
         *' down -v --remove-orphans '*) echo FAKE-DOWN-ERROR >&2; return "${FAKE_DOWN_EXIT:-0}" ;;
         # FAKE_PASS: one network, and the web container's address is what the app resolves.
         *' network ls '*) [ -z "${FAKE_PASS:-}" ] || echo orbit-e2e_default ;;
@@ -143,8 +148,9 @@ equals "1 and a caller's GATE_RECORDED=1 still leaves the red row" \
 new_case planted
 SENTINEL="${WORK}/root-only/secret"
 mkdir -m 700 "${WORK}/root-only" && printf 'SENTINEL-716\n' >"${SENTINEL}"
-run_gate FAKE_PLANT="${SENTINEL}"
+run_gate FAKE_PLANT="${SENTINEL}" E2E_ENV_MOUNT=/
 equals '2 the fake reached compose up' "$(grep -c ' up -d --wait' "${FAKE_DIR}/docker.argv")" '1'
+equals '2 a planted E2E_ENV_MOUNT=/ is ignored for the pinned copy (card 1672)' "$(cat "${FAKE_DIR}/up-mount")" "${ENV_ROOT}/orbit-e2e/e2e.env"
 equals '2 and the links were planted during the composer step' "$(readlink "${FAKE_TREE}/.env.e2e")" "${SENTINEL}"
 equals '2 by uid 115, as the composer container would' "$(stat -c %u -- "${FAKE_TREE}/.env.e2e")" '115'
 equals '2 compose read the generated env as --env-file' "$(grep -c '^ORBIT_E2E=1$' "${FAKE_DIR}/up-env-file")" '1'
@@ -251,7 +257,8 @@ equals '7 with compose up not run again' "$(grep -c ' up -d --wait' "${FAKE_DIR}
 new_root_case lane-pass
 FAKE_UP_EXIT=0 run_args -- 'a b' --c
 equals '7 a clean pass returns 0' "${rc}" '0'
-equals '7 with the arguments passed through unchanged' "$(grep -c "^bash|--|${LANES}/$(lane_name)/repo/scripts/e2e.sh|--|a b|--c|\$" "${FAKE_DIR}/up-cmdline")" '1'
+equals "7 the lane read compose's resolved config before building" "$(grep -c ' --profile [*] config --no-env-resolution --format json$' "${FAKE_DIR}/docker.argv")" '1'
+equals '7 with the arguments passed through unchanged' "$(grep -c "^bash|--|${LANES}/$(lane_name)/scripts/e2e.sh|--|a b|--c|\$" "${FAKE_DIR}/up-cmdline")" '1'
 equals '7 and removes the lane' "$(ls -A "${LANES}")" ''
 
 new_root_case lane-keep

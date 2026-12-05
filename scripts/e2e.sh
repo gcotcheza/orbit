@@ -31,7 +31,8 @@
 #   e2e/'s directories and, if missing, the empty `.env` the env copy is
 #   mounted over are made as 115:119 (= the host `orbit` user), so the
 #   checkout must be 115's (run from a root-owned worktree, it clones HEAD into a
-#   115-owned lane and runs there); the app, web and browser containers run as
+#   115-owned lane and runs on it from root's own copies of scripts/, the compose
+#   files and the build contexts); the app, web and browser containers run as
 #   115:119, postgres and redis as their own users. The env lives outside the
 #   checkout, in /run/orbit-e2e/<project>/e2e.env (0640 root:119), because
 #   compose and the docker daemon follow a link planted in the checkout.
@@ -52,26 +53,39 @@
 set -Eeuo pipefail
 # No caller's environment says a gate was recorded, here or in any child (card 702).
 unset GATE_RECORDED
+# Compose interpolates it into a mount: only the constant below may name it (card 1672).
+unset E2E_ENV_MOUNT
 
-cd "$(dirname "$0")/.."
+SCRIPTS="$(cd "$(dirname "$0")" && pwd)"
+# Where root reads the compose files and build contexts: its own copies beside a lane's tree, else the tree.
+CONFIG_DIR="$(cd "${SCRIPTS}/.." && pwd)"
+cd "${E2E_LANE_TREE:-${CONFIG_DIR}}"
 ROOT="$PWD"
 
 # shellcheck source=scripts/lib/gate/deploy-lib.sh
-. "${ROOT}/scripts/lib/gate/deploy-lib.sh"
+. "${SCRIPTS}/lib/gate/deploy-lib.sh"
 deploy_lib_ready || exit 1
 # shellcheck source=/srv/engineering-standards/scripts/lib/deploy/ledger.sh
 . "${DEPLOY_LIB}/ledger.sh"
+# shellcheck source=/srv/engineering-standards/scripts/lib/deploy/compose.sh
+. "${DEPLOY_LIB}/compose.sh"
 # shellcheck source=scripts/lib/e2e-env.sh
-. "${ROOT}/scripts/lib/e2e-env.sh"
+. "${SCRIPTS}/lib/e2e-env.sh"
+# A lane run is root's copies judging the uid-115 tree beside them, so the two must match.
+if [ -n "${E2E_LANE_TREE:-}" ]; then
+    e2e_lane_copy_matches "$CONFIG_DIR" "$ROOT" || exit 1
+    e2e_lane_config_ok "$CONFIG_DIR" || exit 1
+fi
 APP_UID='115'
 APP_GID='119'
 E2E_LANE_ROOT=/srv/worker-scratch
 # A root-owned tree (a worktree) runs from its own uid-115 clone. decision: e2e-runs-a-root-worktree-from-a-uid-115-clone
-if [ -z "${E2E_LANE_CHILD:-}" ] && [ "$(id -u)" -eq 0 ] && [ "$(stat -L -c %u -- "$ROOT")" = 0 ]; then
+if [ -z "${E2E_LANE_TREE:-}" ] && [ "$(id -u)" -eq 0 ] && [ "$(stat -L -c %u -- "$ROOT")" = 0 ]; then
     lane_rc=0
     e2e_lane_rerun "$ROOT" "$E2E_LANE_ROOT" "$APP_UID" "$APP_GID" "$@" || lane_rc=$?
     exit "$lane_rc"
 fi
+[ -n "${E2E_LANE_TREE:-}" ] || [ "$(id -u)" -ne 0 ] || e2e_lane_not_direct "$ROOT" "$E2E_LANE_ROOT" "$@" || exit 1
 # Root's git refuses this uid-115 tree, so the ledger names HEAD as its owner; no caller's git is read.
 GATE_LEDGER_GIT="git-as orbit -C ${ROOT}"
 # The commit this run judges, pinned before any step; the ledger records no other.
@@ -124,7 +138,14 @@ E2E_ENV_DIR="${E2E_ENV_ROOT}/${E2E_PROJECT}"
 E2E_ENV_MOUNT="${E2E_ENV_DIR}/e2e.env"
 export E2E_ENV_MOUNT
 
-COMPOSE=(docker compose -p "$E2E_PROJECT" -f docker-compose.e2e.yml --env-file "${E2E_ENV_MOUNT}")
+if [ -n "${E2E_LANE_TREE:-}" ]; then
+    e2e_lane_compose "$E2E_PROJECT" "$ROOT" "$CONFIG_DIR" "$E2E_ENV_MOUNT"
+    COMPOSE=("${E2E_COMPOSE[@]}")
+    DOWN_LINE="$(e2e_lane_line "$ROOT" "$SCRIPTS" --down)"
+else
+    COMPOSE=(docker compose -p "$E2E_PROJECT" -f docker-compose.e2e.yml --env-file "${E2E_ENV_MOUNT}")
+    DOWN_LINE='scripts/e2e.sh --down'
+fi
 
 step() { printf '\n\033[1;34m==> %s\033[0m\n' "$1"; }
 note() { printf '    %s\n' "$1"; }
@@ -298,7 +319,7 @@ teardown() {
     if [ "$KEEP" -eq 1 ]; then
         printf '\n\033[1;33m==> stack left up (--keep): http://%s:%s\033[0m\n' "$E2E_HOST" "$E2E_PORT"
         note "curl -H 'Host: ${E2E_HOST}' http://127.0.0.1:${E2E_PORT}/up"
-        note "tear it down with: scripts/e2e.sh --down"
+        note "tear it down with: ${DOWN_LINE}"
         return $status
     fi
 
@@ -308,7 +329,7 @@ teardown() {
     if [ "$down_rc" -ne 0 ]; then
         # The env copy stays: `--down` needs it to retry.
         printf '%s\n' "$down_err" >&2
-        printf '\n\033[1;31m==> compose down of %s failed (exit %s): its containers, network or volumes may be left; scripts/e2e.sh --down\033[0m\n' "$E2E_PROJECT" "$down_rc" >&2
+        printf '\n\033[1;31m==> compose down of %s failed (exit %s): its containers, network or volumes may be left; %s\033[0m\n' "$E2E_PROJECT" "$down_rc" "$DOWN_LINE" >&2
         [ "$status" -ne 0 ] || status=$down_rc
     else
         rm -rf -- "${E2E_ENV_DIR:?}"
@@ -322,6 +343,7 @@ teardown() {
 # -----------------------------------------------------------------------------
 if [ "$DOWN_ONLY" -eq 1 ]; then
     [ -f "$E2E_ENV_MOUNT" ] || { rm -rf -- "${E2E_ENV_DIR:?}"; fail "no ${E2E_ENV_MOUNT} — nothing to tear down"; }
+    e2e_env_mount_ok "$E2E_ENV_ROOT" "$E2E_ENV_MOUNT" || exit 1
     step 'Tearing the sandbox down'
     "${COMPOSE[@]}" down -v --remove-orphans
     rm -rf -- "${E2E_ENV_DIR:?}"
@@ -357,10 +379,11 @@ if [ ! -f "$E2E_ENV_MOUNT" ] || [ "$FRESH_ENV" -eq 1 ]; then
 else
     note "${E2E_ENV_MOUNT} already present (regenerate with --fresh-env)"
 fi
+e2e_env_mount_ok "$E2E_ENV_ROOT" "$E2E_ENV_MOUNT" || exit 1
 
 # The project this repo deploys as, read from the file that pins it rather than
 # retyped: a rename must break the deploy's own name before it reaches this guard.
-DEPLOYED_PROJECT=$(sed -n 's/^name:[[:space:]]*//p' docker-compose.yml | head -1)
+DEPLOYED_PROJECT=$(sed -n 's/^name:[[:space:]]*//p' "${CONFIG_DIR}/docker-compose.yml" | head -1)
 
 # Sets live_reason and returns 0 when this checkout must not be installed into —
 # INCLUDING every case where docker cannot say, because the caller is the deploy.
@@ -410,6 +433,9 @@ checkout_is_live() {
 
     return 1
 }
+
+# A lane builds, and mounts nginx.conf, only from root's copies, as compose itself resolves them, under the fleet policy.
+[ -z "${E2E_LANE_TREE:-}" ] || e2e_lane_resolved_checked "$CONFIG_DIR" "$ROOT" "$E2E_PROJECT" "$E2E_ENV_MOUNT" "${COMPOSE[@]}" || exit 1
 
 # Built here rather than left to `up` below, because the vendor install is a
 # one-off `docker run` against this tag and nothing else has created it; web
@@ -576,6 +602,6 @@ TEARDOWN_STATUS=0
 teardown || TEARDOWN_STATUS=$?
 gate_record 0
 if [ "$TEARDOWN_STATUS" -ne 0 ]; then
-    printf '\n\033[1;31m==> the suite passed but teardown failed (exit %s): the sandbox may still be up — scripts/e2e.sh --down\033[0m\n' "$TEARDOWN_STATUS" >&2
+    printf '\n\033[1;31m==> the suite passed but teardown failed (exit %s): the sandbox may still be up — %s\033[0m\n' "$TEARDOWN_STATUS" "$DOWN_LINE" >&2
 fi
 exit "$TEARDOWN_STATUS"
