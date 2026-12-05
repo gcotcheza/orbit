@@ -29,8 +29,9 @@ copy. They apply here in full; anything below overrides them and says why.
   `COMPOSE_PROJECT_NAME`, then `scripts/e2e.sh`; `dev` execs into a stack already up there.
   The browser gate needs a uid-115 tree, so from a root-owned worktree it clones the
   committed HEAD into a lane under `/srv/worker-scratch` and runs there: commit first.
-  The deploy, `fleet-deploy orbit <PR#>` as root, runs no gate: it refuses a head that lacks green ci and e2e
-  rows, its own or an identical tree's, in the gate ledger. `scripts/deploy.sh` runs only so or as deploy-on-merge's judge, `--from-main [--decide-only]`; never work around it.
+  The deploy, `fleet-deploy orbit <PR#>` as root, runs no gate: it refuses a head that lacks the green
+  rows `.fleet/test-scope` owes (ci and e2e for any UI path), its own or an identical tree's, in the gate ledger. `scripts/deploy.sh` runs only so or as deploy-on-merge's judge, `--from-main [--decide-only]`; never work around it.
+- No deploy, hbg or cred suites on devbox16 until infra #86 installs; those run only at pv.
 - **The gate isolates its writes; it does not refuse the live checkout (S6).**
   In either runner it refuses a compose stack started from any other
   directory, which keeps a worktree off production's containers. Overlay mode
