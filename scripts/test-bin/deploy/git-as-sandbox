@@ -1,0 +1,5 @@
+#!/bin/sh
+# DEPLOY_GIT_AS: the library's own app-user reads; the sandbox is root's, so the user is not switched.
+printf '%s\n' "$1" >> "${FAKE_LOG_DIR}/git-as-sandbox.users"
+shift
+exec git "$@"

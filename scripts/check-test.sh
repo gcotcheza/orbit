@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh from a copy of <tree>'s scripts/ in a throwaway root, git and docker faked:
-# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9 and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, and each refusal's red row.
+# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, and each refusal's red row.
 # On the host as root, as the gate's other host suites. docs/DECISIONS.md, deploy-lib-is-not-vendored
 #
 #   bash scripts/check-test.sh <tree>
@@ -252,8 +252,11 @@ t9_root() { # <name> <exit> <stderr|stdout> <report, %s = root>
     swap 'chown -R ' ': ' 2 '3 the overlay hands two paths to the app user; a third would run for real'
     for step in $(cd "${R}/scripts" && grep -oE '"\$here/scripts/[a-z0-9-]+\.sh"' check.sh | sed 's#.*/##; s#"##' | sort -u); do
         printf '#!/bin/sh\necho "%s: all checks passed"\n' "${step%.sh}" >"${R}/scripts/${step}"
-        chmod 700 "${R}/scripts/${step}"
+        chmod 755 "${R}/scripts/${step}"
     done
+    # shellcheck disable=SC2016 # expanded by the stub, as the user it runs as
+    printf '#!/bin/sh\necho "deploy-test-nonroot ran as uid $(id -u), in a TMPDIR of mode $(stat -c %%a "$TMPDIR")"\n' \
+        >"${R}/scripts/deploy-test-nonroot.sh"
 }
 OK_REPORT='gate-image-tags: %s
   gate files:       docker-compose.ci.yml, docker-compose.e2e.yml
@@ -269,6 +272,8 @@ for mode in dev overlay; do
     contains '3 and the report reaches the operator' "${OUT}" 'built tags:       2'
     contains "3 the ${mode} runner builds the web image under the gate's files" "$(cat "${C}/docker.log")" 'compose build --pull web'
     contains "3 and reaches the floors step" "${OUT}" 'Stock images at their package floors (scripts/stock-image-floors.sh)'
+    contains "3 the ${mode} runner runs the deploy-test cases that refuse root as nobody" "${OUT}" \
+        'deploy-test-nonroot ran as uid 65534, in a TMPDIR of mode 1777'
 done
 t9_case() { # <label> <reason>
     run_check dev

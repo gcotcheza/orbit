@@ -4,14 +4,16 @@
 #
 #   scripts/deploy-mutants.sh
 #
-# A verify.sh mutation is run against scripts/verify-test.sh; everything else
-# against scripts/deploy-test.sh, which fakes verify.sh out entirely.
+# A verify.sh mutation is run against scripts/verify-test.sh, a check.sh one against
+# scripts/check-test.sh, a guards-lib or guards_mutant one against scripts/deploy-test-guards-test.sh,
+# a deploy-lib.sh one against scripts/deploy-lib-test.sh; everything else against
+# scripts/deploy-test.sh, which fakes verify.sh out entirely.
 #
 # It never reads /var/www/orbit, never runs docker and never runs gh. It runs as
 # root, because scripts/deploy-test.sh does: every copy lives in a root 700 directory
 # beside this tree, in its lane, never loose in the shared scratch root.
 #
-# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught; `--slot <n> <dir>` runs it
+# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; `--slot <n> <dir>` runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
 # docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
 # shellcheck disable=SC2016  # every mutation below is sed source, not shell
@@ -26,7 +28,10 @@ if [ "${1-}" = '--slot' ]; then
     fi
     [ -e "$3/$2.rc" ] && exit 1
     bash -- "${SELF}" --worker "$2" >"$3/$2.out" 2>&1
-    printf %s "$?" >"$3/$2.rc"
+    rc=$?
+    printf %s "${rc}" >"$3/$2.rc"
+    # A worker's MUTANT_STOP (lib/gate/mutant-verdict.sh) becomes 255, which tells xargs to start no further worker.
+    [ "${rc}" -eq 3 ] && exit 255
     exit 0
 fi
 # shellcheck source=scripts/lib/gate/deploy-lib.sh
@@ -34,6 +39,10 @@ fi
 deploy_lib_ready || exit 1
 # shellcheck source=scripts/lib/gate/run-capped.sh
 . "${SCRIPT_DIR}/lib/gate/run-capped.sh"
+# shellcheck source=scripts/lib/gate/mutant-verdict.sh
+. "${SCRIPT_DIR}/lib/gate/mutant-verdict.sh"
+# shellcheck source=scripts/lib/gate/deploy-test-guards.sh
+. "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
@@ -53,10 +62,8 @@ if [ $# -gt 0 ]; then
     fi
 fi
 
-JOBS=$(nproc)
-JOBS=$((JOBS - 1))
-[ "${JOBS}" -lt 1 ] && JOBS=1
-[ "${JOBS}" -gt 3 ] && JOBS=3
+# deploy-test.sh holds one lock over its one root, so a second suite at once would only wait.
+JOBS=1
 
 mutant() {
     n=$((n + 1))
@@ -65,47 +72,28 @@ mutant() {
     run_mutant "$@"
 }
 
-# A check name must end where the harness ends it, or a name another one starts
-# with answers for it. These six are how fail()'s callers end one.
-find_red() {
-    local name=$2 line
-    while IFS= read -r line; do
-        case ${line} in
-            "FAIL ${name}" | "FAIL ${name},"* | "FAIL ${name}:"* | "FAIL ${name} ("* \
-                | "FAIL ${name} — "* | "FAIL ${name} is ["*)
-                printf '%s\n' "${line}"
-                return 0
-                ;;
-        esac
-    done <"$1"
-    return 1
-}
-
-all_red() {
-    local log=$1 expect
-    shift
-    for expect in "$@"; do
-        find_red "${log}" "${expect}" >/dev/null || return 1
-    done
-}
+# A deploy-test.sh or deny-control mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads it.
+guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
+# A check.sh mutant whose red shows in scripts/deploy-test.sh, which reads check.sh's ledger lines.
+deploy_test_mutant() { DEPLOY_TEST_HARNESS=1 mutant "$@"; }
 
 run_mutant() {
-    local name=$1 target=$2 expr=$3 rc dir red expect harness log pid watcher
+    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher started
     local -a harness_args=()
     shift 3
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
     dir="${WORK}/${n}"
     mkdir -p "${dir}"
     cp -r "${SCRIPT_DIR}" "${dir}/scripts"
-    harness="${dir}/scripts/deploy-test.sh"
-    [ "${target}" = 'verify.sh' ] && harness="${dir}/scripts/verify-test.sh"
-    if [ "${target}" = 'lib/gate/deploy-lib.sh' ]; then
-        harness="${dir}/scripts/deploy-lib-test.sh"
-        harness_args=("${dir}")
-    else
-        # Laid where fleet-deploy lays it, so a mutant can break the lib there.
-        mkdir -p "${dir}/scripts/lib/deploy"
-        cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
-    fi
+    harness="${dir}/scripts/$(mutant_harness "${target}")"
+    case ${harness##*/} in
+        deploy-lib-test.sh | check-test.sh) harness_args=("${dir}") ;;
+        *)
+            # Laid where fleet-deploy lays it, so a mutant can break the lib there.
+            mkdir -p "${dir}/scripts/lib/deploy"
+            cp "${DEPLOY_LIB}"/*.sh "${dir}/scripts/lib/deploy/"
+            ;;
+    esac
     sed -i "${expr}" "${dir}/scripts/${target}" || { printf 'BROKEN %s: sed failed\n' "${name}"; missed=$((missed + 1)); return; }
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
@@ -116,19 +104,19 @@ run_mutant() {
         return
     fi
     # Nothing after the last expected red is read, so the harness is stopped there;
-    # TMPDIR and DEPLOY_TEST_ROOT keep what a stopped one leaves inside this mutant's copy.
+    # TMPDIR keeps what a stopped one leaves inside this mutant's copy.
     log="${dir}/harness.out"
     mkdir -p "${dir}/tmp"
     : >"${log}"
+    started=${SECONDS}
     # setsid: stopping the harness must take the deploy it is running with it,
     # or an orphan writes into a directory this script is already removing.
-    TMPDIR="${dir}/tmp" DEPLOY_TEST_ROOT="${dir}" DEPLOY_SH="${dir}/scripts/deploy.sh" VERIFY_SH="${dir}/scripts/verify.sh" \
-        GATE_LEDGER_LIB="${dir}/scripts/lib/deploy/ledger.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
+    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
         run_capped "${HARNESS_TIMEOUT}" bash -- "${harness}" "${harness_args[@]}" >"${log}" 2>&1 &
     pid=$!
     (
         while kill -0 "${pid}" 2>/dev/null; do
-            all_red "${log}" "$@" && { kill -- -"${pid}" 2>/dev/null; break; }
+            all_red "${log}" "$@" && { run_capped_stop "${pid}"; break; }
             sleep 0.3
         done
     ) &
@@ -137,20 +125,21 @@ run_mutant() {
     rc=$?
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
+    # A KILLed harness never runs its own wipe, so this one runs whatever rc it returned.
+    dt_wipe_left_root /srv/deploy-test /srv/deploy-test/orbit /srv/deploy-test/orbit.lock
+    mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "after mutation ${n}, ${name}$(mutant_run_end "${rc}" "$((SECONDS - started))")" \
+        || { mutant_left_root_log "${log}"; exit "${MUTANT_STOP}"; }
     if run_capped_timed_out "${rc}" && ! all_red "${log}" "$@"; then
         printf 'BROKEN %s: timed out after %ss\n' "${name}" "${HARNESS_TIMEOUT}"
         missed=$((missed + 1))
         return
     fi
-    for expect in "$@"; do
-        red="$(find_red "${log}" "${expect}")"
-        if [ "${rc}" -ne 0 ] && [ -n "${red}" ]; then
-            printf 'red  %s | %s\n' "${name}" "${red%% — *}"
-        else
-            printf 'GREEN %s | [%s] never failed (test rc=%s)\n' "${name}" "${expect}" "${rc}"
-            missed=$((missed + 1))
-        fi
-    done
+    mutant_verdict "${name}" "${log}" "${rc}" "$@"
+    case $? in
+        0) ;;
+        1) missed=$((missed + 1)) ;;
+        *) exit "${MUTANT_STOP}" ;;
+    esac
 }
 
 mutant 'resolve accepts an unmerged PR' lib/deploy/resolve.sh \
@@ -196,12 +185,161 @@ mutant 'a dirty tree is recorded' lib/deploy/ledger.sh \
 mutant 'the suite runs as anyone' deploy-test.sh \
     '/^\[ "\$(id -u)" -eq 0 \] ||/d' \
     'a run as anyone but root refuses in one line'
+mutant 'the suite quietly ignores a caller'"'"'s DEPLOY_SH' deploy-test.sh \
+    '/^\[ -z "\${DEPLOY_SH+x}/d' \
+    "a caller's DEPLOY_SH is refused, never quietly ignored"
+mutant 'the suite runs in a root others can write' deploy-test.sh \
+    's|^mkdir -m 0700 /srv/deploy-test/orbit |mkdir -m 0777 /srv/deploy-test/orbit |' \
+    '/srv/deploy-test/orbit is not a real directory, root-owned and mode 0700'
+mutant 'a case whose scripts/ the app user owns is run' deploy-test.sh \
+    's|^    chmod -R go-w "\${CASE}/scripts" "\${CASE}/bin"$|&\n    /usr/bin/chown -R 65534 "${CASE}/scripts"|' \
+    'REFUSED: root runs nothing another uid owns or can write'
+mutant 'the run guard lets a case another uid can write through' deploy-test.sh \
+    '/^    \[ -z "\${bad}" \] || { fail "REFUSED: root runs nothing/d' \
+    'a case holding a file another uid owns is refused before root runs anything in it'
+mutant 'a run line runs another case'"'"'s deploy.sh' deploy-test.sh \
+    's|/bin/bash /srv/deploy-test/orbit/usage/scripts/deploy.sh|/bin/bash /srv/deploy-test/orbit/deploy/scripts/deploy.sh|' \
+    "a run line names another case's directory"
+mutant 'a case the list does not name is laid' deploy-test-cases.txt \
+    '/^usage$/d' \
+    'the cases laid here and those scripts/deploy-test-cases.txt lists differ'
+mutant 'a root dir of any owner or mode passes' lib/gate/deploy-test-guards.sh \
+    's/ \&\& \[ "\$(\/usr\/bin\/stat -c .%u %a. -- "\$1")" = "0 \$2" \]$//' \
+    'a directory another uid owns is not root'"'"'s' 'a root directory of another mode is not the one asked for' \
+    'a link to a root directory is not one'
+mutant 'a file another uid owns passes the run guard' lib/gate/deploy-test-guards.sh \
+    's/! -user 0 -o //' \
+    'a file another uid owns is named'
+mutant 'a group-writable file passes the run guard' lib/gate/deploy-test-guards.sh \
+    's/ -o -perm \/022//' \
+    'a world-writable root directory is named'
+mutant 'the call-site check never names a mismatch' lib/gate/deploy-test-guards.sh \
+    '/if (seg != cur) printf/d' \
+    'a run line under another case is named'
+mutant 'the case-list check never names a difference' lib/gate/deploy-test-guards.sh \
+    's/| grep -E .\^\[<>\]./| grep -E "^@@"/' \
+    'a case the list does not name is named'
+mutant 'the run guard runs a case whose program seams are unsafe' deploy-test.sh \
+    '/^    \[ "\${bad}" = end \] || { fail "REFUSED: a program seam is unsafe/d' \
+    'a case whose fakes sit where others can write is refused before root runs anything in it'
+for seam in GIT GIT_AS GH HEAVY DOCKER GPG CLOCK MIRROR_GIT; do
+    mutant "deploy_env leaves DEPLOY_${seam} unset" deploy-test.sh \
+        "s/^        DEPLOY_${seam}=/        DEPLOY_${seam}_GONE=/" \
+        'REFUSED: a program seam is unsafe'
+done
+mutant 'an unset seam passes the seam check' lib/gate/deploy-test-guards.sh \
+    "/'') printf '%s is unset/d" \
+    'an unset seam is named'
+mutant 'a seam run by bare name passes the seam check' lib/gate/deploy-test-guards.sh \
+    "/\*) printf '%s runs %s, not an absolute path/d" \
+    'a seam run by bare name is named'
+mutant 'a seam in a dir others can write passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/ -o -perm \/022 \\) -print 2>&1)" \]; then$/ \\) -print 2>\&1)" ]; then/' \
+    'a seam in a dir others can write is named'
+mutant 'a seam in a dir another uid owns passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/-maxdepth 0 \\( ! -user 0 -o /-maxdepth 0 \\( /' \
+    'a seam in a dir another uid owns is named'
+mutant 'a seam whose program file another uid owns passes the seam check' lib/gate/deploy-test-guards.sh \
+    's/if dt_present "\${prog}" \&\& \[ -n "\$(dt_not_roots_alone "\${prog}")" \]; then/if false; then/' \
+    'a seam whose program file another uid owns is named'
+mutant 'the seam check ignores the seams its caller names' lib/gate/deploy-test-guards.sh \
+    's/^    \[ \$# -gt 0 \] || set -- /    set -- /' \
+    'a seam the caller names is checked, and only it'
+mutant 'a dangling link is not present' lib/gate/deploy-test-guards.sh \
+    's/\[ -e "\$1" \] || \[ -L "\$1" \]/[ -e "$1" ]/' \
+    'a dangling link is present'
+guards_mutant 'the ledger writer runs git by bare name' deploy-test.sh \
+    's/^GATE_LEDGER_GIT="\/usr\/bin\/git -C /GATE_LEDGER_GIT="git -C /' \
+    'the ledger writer'"'"'s GATE_LEDGER_GIT, as deploy-test.sh sets it, passes the seam check'
+guards_mutant 'the classifier seam runs git by bare name' deploy-test.sh \
+    's/^DOCS_ONLY_GIT="\/usr\/bin\/git -C /DOCS_ONLY_GIT="git -C /' \
+    'the classifier case'"'"'s DOCS_ONLY_GIT, as deploy-test.sh sets it, passes the seam check'
+guards_mutant 'GATE_LEDGER_GIT goes unchecked before ledger.sh is sourced' deploy-test.sh \
+    '/^seams_ready GATE_LEDGER_GIT$/d' \
+    'deploy-test.sh checks the case and GATE_LEDGER_GIT before it sources ledger.sh'
+guards_mutant 'the ledger-writer case goes unchecked before ledger.sh is sourced' deploy-test.sh \
+    '/^fixture ledger-writer$/{n;/^deploy_ready$/d}' \
+    'deploy-test.sh checks the case and GATE_LEDGER_GIT before it sources ledger.sh'
+guards_mutant 'DOCS_ONLY_GIT goes unchecked before the classifier runs' deploy-test.sh \
+    '/^seams_ready DOCS_ONLY_GIT$/d' \
+    'deploy-test.sh checks the case and DOCS_ONLY_GIT before the classifier runs'
+guards_mutant 'a lock held past the wait is not refused' deploy-test.sh \
+    's/^    flock -w 900 9 || refuse .*$/    flock -w 900 9 || :/' \
+    'a lock held past the wait is refused, naming the holder file'
+guards_mutant 'the lock is not waited for' deploy-test.sh \
+    's/^    flock -w 900 9 ||/    flock -n 9 ||/' \
+    'and the wait is 900 s on the lock fd, noting no holder'
+guards_mutant 'the lock refusal stops naming the holder file' deploy-test.sh \
+    's/; \/srv\/deploy-test\/orbit\.holder names it//' \
+    'a lock held past the wait is refused, naming the holder file'
+guards_mutant 'a root an earlier run left is not refused' deploy-test.sh \
+    's/^    if dt_present \/srv\/deploy-test\/orbit; then$/    if false; then/' \
+    'a root an earlier run left is refused, naming the recovery'
+guards_mutant 'the deny-control differs refusal loses its recovery' deploy-test.sh \
+    's/: read both with `cmp .*, and the next run lays it again//' \
+    'a target that differs from the committed copy is refused, naming the recovery'
+guards_mutant 'the deny control runs the target by its file name again' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh$#/bin/bash /srv/deploy-test/deny-control/orbit-target.sh#' \
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call' \
+    'the deny control never runs its target by the file name, and the target exits 1'
+guards_mutant 'the deny control retries the fd 3 call' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh$#&\n    timeout 60 /bin/bash /dev/fd/3 211 3< /srv/deploy-test/deny-control/orbit-target.sh#' \
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call'
+guards_mutant 'the deny control runs the target file directly' deploy-test-deny-control.sh \
+    's#^timeout 60 /bin/bash /dev/fd/3 211 3< \(/srv/deploy-test/deny-control/orbit-target.sh\)$#timeout 60 \1 211#' \
+    'the deny control names its target only in the two prechecks and the one fd 3 call' \
+    'the deny control reads /dev/fd/ once, in its one call' \
+    'the deny control never runs its target by the file name, and the target exits 1'
+guards_mutant 'the deny control loses its absent-target check' deploy-test-deny-control.sh \
+    '/^\[ -f \/srv\/deploy-test\/deny-control\/orbit-target.sh \] ||/d' \
+    'a deny control whose target is absent says so (4), neither ran nor refused'
+guards_mutant 'the deny control loses its differs check' deploy-test-deny-control.sh \
+    '/^\/usr\/bin\/cmp -s -- /d' \
+    'a deny control whose laid target differs from the committed copy says so (4)'
+guards_mutant 'the deny control compares the target with itself' deploy-test-deny-control.sh \
+    's#^/usr/bin/cmp -s -- "\${SCRIPT_DIR}/test-bin/deny-control/target.sh" #/usr/bin/cmp -s -- /srv/deploy-test/deny-control/orbit-target.sh #' \
+    'the deny control compares the target with the committed copy beside it'
+guards_mutant 'the deny control loses its cannot-compare arm' deploy-test-deny-control.sh \
+    "/^    \*) printf 'deploy-test-deny-control: cannot compare: /d" \
+    'a deny control with no committed copy beside it cannot compare (4)'
+guards_mutant 'the deny control reads a target run as another code' deploy-test-deny-control.sh \
+    "s/^    1) printf 'deploy-test-deny-control: target ran/    97) printf 'deploy-test-deny-control: target ran/" \
+    'a deny control whose target ran says the guard did NOT refuse (3)'
+guards_mutant 'the deny control quotes the GREEN refusal again' deploy-test-deny-control.sh \
+    's#; no reason, or one saying unreadable, is RED# (Refused: /dev/fd/3 runs a script from fd 3, which this guard does not follow)&#' \
+    'the deny control quotes none of the GREEN refusal, so its own output never reads as one'
+mutant 'the wipe stops checking its parent' lib/gate/deploy-test-guards.sh \
+    's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$2" 700; then/' \
+    'a caller'"'"'s wipe refuses a root whose parent is not root'"'"'s alone, and leaves it'
+mutant 'the wipe stops checking its root' lib/gate/deploy-test-guards.sh \
+    's/^    if ! dt_dir_is_roots "\$1" 755 || ! dt_dir_is_roots "\$2" 700; then$/    if ! dt_dir_is_roots "$1" 755; then/' \
+    'a caller'"'"'s wipe refuses a root that is not mode 700, and leaves it'
+mutant 'wipe_root refusal loses its recovery hint' lib/gate/deploy-test-guards.sh \
+    's/so it is left for a person: count it with `find %s | wc -l`, then remove it as decision deploy-test-runs-literal-paths-under-one-root says/so it is left for a person/' \
+    'wipe_root refuses a root that is no longer root'"'"'s alone, naming the recovery'
+guards_mutant 'deny-control dir stat check replaced by true' deploy-test.sh \
+    's/^    dt_dir_is_roots \/srv\/deploy-test\/deny-control 700 || refuse/    true || refuse/' \
+    'lay_deny_control refuses a deny-control dir that is not root 0700'
+guards_mutant 'deny-control install line loosened to 0777' deploy-test.sh \
+    's/install -o root -g root -m 0755 "\${FAKES}\/deny-control\/target.sh"/install -o root -g root -m 0777 "${FAKES}\/deny-control\/target.sh"/' \
+    'a missing target is laid from the committed copy, root 0755'
+guards_mutant 'deploy_env lock-fd close deleted' deploy-test.sh \
+    '/^    exec 9>&-$/d' \
+    'deploy_env closes the lock fd before deploy.sh inherits it'
+guards_mutant 'first runuser child keeps the lock fd' deploy-test.sh \
+    '/runuser -u nobody -- bash -s/s/ 9>&-)"$/)"/' \
+    'every runuser child of deploy-test.sh closes the lock fd'
+guards_mutant 'second runuser child keeps the lock fd' deploy-test.sh \
+    '/runuser -u nobody -- env DEPLOY_SH=/s/ 9>&-)"$/)"/' \
+    'every runuser child of deploy-test.sh closes the lock fd'
+mutant 'the gate never runs the deploy-test cases that refuse root' check.sh \
+    '/^runuser -u nobody -- env TMPDIR="\$nonroot_tmp" bash -- "\$here\/scripts\/deploy-test-nonroot\.sh"$/d' \
+    '3 the dev runner runs the deploy-test cases that refuse root as nobody'
 mutant 'a copy inside the checkout it deploys is run' lib/deploy/summary.sh \
     '/case "\${d%\/}\/" in/d' \
     "the checkout's own copy refuses and names fleet-deploy"
-mutant 'a copy the app user owns is run' lib/deploy/summary.sh \
-    '/stat -L -c %u "\$f"/d' \
-    'a copy the app user owns refuses before anything runs'
 mutant 'the repository falls back to nothing' lib/deploy/resolve.sh \
     '/FLEET_DEPLOY_REPO is unset/d' \
     'no FLEET_DEPLOY_REPO is refused, never read off the checkout'
@@ -215,7 +353,7 @@ mutant 'the landing finishes on the short head again' deploy.sh \
 mutant 'the deploy finishes on the short head again' deploy.sh \
     '/^under_lock() {/,/^}/s/finish "\$MERGE_SHA"/finish "$($GIT rev-parse --short HEAD)"/' \
     'the deploy finishes'
-mutant 'the check gate never arms the ledger' check.sh \
+deploy_test_mutant 'the check gate never arms the ledger' check.sh \
     '/^gate_ledger_arm$/d' \
     'check.sh never arms the ledger'
 mutant 'the browser gate never arms the ledger' e2e.sh \
@@ -450,18 +588,18 @@ mutant 'a failing job prints no tail' deploy.sh \
 mutant 'the browser gate un-filters on a playwright filter' e2e.sh \
     's/"\${#PW_ARGS\[@\]}" -eq 0/true/' \
     'scripts/e2e.sh records a filtered run as a full green'
-mutant 'the check gate clears its filter above its refusals' check.sh \
+deploy_test_mutant 'the check gate clears its filter above its refusals' check.sh \
     '/^GATE_FILTERED=0$/d
 /^GATE_FILTERED=1$/a\
 GATE_FILTERED=0' \
     'scripts/check.sh records a run that never reached the list'
-mutant 'the check gate loses errexit inside its functions' check.sh \
+deploy_test_mutant 'the check gate loses errexit inside its functions' check.sh \
     's/^set -Eeuo pipefail$/set -euo pipefail/' \
     'check.sh loses errexit failures'
 mutant 'the browser gate loses errexit inside its functions' e2e.sh \
     's/^set -Eeuo pipefail$/set -euo pipefail/' \
     'e2e.sh loses errexit failures'
-mutant 'the check gate records from an EXIT trap' check.sh \
+deploy_test_mutant 'the check gate records from an EXIT trap' check.sh \
     's/^\(trap .*gate_record.*\) ERR$/\1 EXIT/' \
     'a gate records from an EXIT trap'
 mutant 'the browser gate records teardown as the suite' e2e.sh \
@@ -709,12 +847,10 @@ if [ "${n}" -eq 0 ]; then
     exit 1
 fi
 
-# One unmutated run builds the fixture repos every mutant's suite then copies: each
-# fixture commit runs the fleet hook. It must pass, or no mutant's red means anything.
-export DEPLOY_TEST_TEMPLATES="${WORK}/templates"
+# One unmutated run first: each fixture commit runs the fleet hook, and the suite
+# must pass, or no mutant's red means anything.
 mkdir -p "${WORK}/unmutated/tmp"
-if ! TMPDIR="${WORK}/unmutated/tmp" DEPLOY_TEST_ROOT="${WORK}/unmutated" \
-    bash -- "${SCRIPT_DIR}/deploy-test.sh" >"${WORK}/unmutated.out" 2>&1; then
+if ! TMPDIR="${WORK}/unmutated/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" >"${WORK}/unmutated.out" 2>&1; then
     tail -20 "${WORK}/unmutated.out" >&2
     printf 'deploy-mutants: the unmutated suite fails, so no mutant was run\n' >&2
     exit 1
@@ -730,6 +866,13 @@ fi
 for ((i = 1; i <= n; i++)); do printf '%s\n' "${i}"; done \
     | xargs -P "${JOBS}" -I{} bash -- "${SELF}" --slot {} "${WORK}"
 xargs_rc=$?
+for ((i = 1; i <= n; i++)); do
+    if [ "$(cat "${WORK}/${i}.rc" 2>/dev/null)" = "${MUTANT_STOP}" ]; then
+        cat "${WORK}/${i}.out"
+        printf 'deploy-mutants: STOPPED at mutation %s of %s, so no later mutant ran and this run proves nothing\n' "${i}" "${n}" >&2
+        exit 1
+    fi
+done
 if [ "${xargs_rc}" -ne 0 ]; then
     printf 'deploy-mutants: a worker could not be run (xargs exited %s)\n' "${xargs_rc}" >&2
     exit 1

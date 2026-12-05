@@ -25,6 +25,7 @@ final class GateRunnersTest extends TestCase
         'guard diff reads',
         'the deploy lib and this gate',
         'the deploy script',
+        'the deploy-test cases that run as nobody',
         'the worktree script',
         'the browser gate makes its files as the app user',
         'the browser gate end to end against a fake docker',

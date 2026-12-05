@@ -1,0 +1,23 @@
+#!/bin/sh
+# Signs for the fixture, and verifies by the mode file in the pinned GNUPGHOME.
+case " $* " in
+    *' --verify '*)
+        cat >/dev/null
+        printf '%s\n' "${GNUPGHOME:-unset}" >>"${GNUPGHOME:-/nonexistent}/verify-calls"
+        fpr=968479A1AFF927E37D1A566BB5690EEEBB952194
+        case "$(cat "${GNUPGHOME:-/nonexistent}/fake-mode" 2>/dev/null)" in
+            good)
+                printf '[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG B5690EEEBB952194 GitHub <noreply@github.com>\n'
+                printf '[GNUPG:] VALIDSIG %s 2026-10-02 1790000000 0 4 0 1 8 00 %s\n[GNUPG:] TRUST_UNDEFINED 0 pgp\n' "$fpr" "$fpr"
+                exit 0 ;;
+            wrong-key)
+                fpr=0123456789ABCDEF0123456789ABCDEF01234567
+                printf '[GNUPG:] NEWSIG\n[GNUPG:] GOODSIG 0123456789ABCDEF Someone <someone@example.invalid>\n'
+                printf '[GNUPG:] VALIDSIG %s 2026-10-02 1790000000 0 4 0 1 8 00 %s\n[GNUPG:] TRUST_UNDEFINED 0 pgp\n' "$fpr" "$fpr"
+                exit 0 ;;
+        esac
+        exit 2 ;;
+esac
+cat >/dev/null
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nZml4dHVyZQ==\n-----END PGP SIGNATURE-----\n'
+printf '[GNUPG:] SIG_CREATED D 1 8 00 1790000000 968479A1AFF927E37D1A566BB5690EEEBB952194\n' >&2

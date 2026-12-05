@@ -1,0 +1,3 @@
+#!/bin/sh
+case " $* " in *' diff --name-only '*) exit 128 ;; esac
+exec git "$@"
