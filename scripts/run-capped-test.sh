@@ -56,9 +56,9 @@ child_gone "${W}/1.pid" 1
 run_capped 60 bash -- "${W}/stubborn.sh" "${W}/2.pid" &
 pid=$!
 for ((i = 0; i < 50; i++)); do [ -s "${W}/2.pid" ] && break; sleep 0.1; done
-kill -- -"${pid}" 2>/dev/null
-bounded_wait "${pid}" '2 the caller stopping the group ends a child that ignores TERM' \
-    && pass '2 the caller stopping the group ends a child that ignores TERM'
+run_capped_stop "${pid}"
+bounded_wait "${pid}" '2 the caller stopping the run ends a child that ignores TERM' \
+    && pass '2 the caller stopping the run ends a child that ignores TERM'
 child_gone "${W}/2.pid" 2
 
 CAPPED_SEEN=from-caller run_capped 5 sh -c 'printf %s "${CAPPED_SEEN:-}"' >"${W}/3.out" &
@@ -70,6 +70,22 @@ run_capped 5 sh -c 'exit 3' &
 bounded_wait $! '4 rc' && [ "${RC}" -eq 3 ] && ! run_capped_timed_out "${RC}" \
     && pass "4 a command's own exit status comes back and is not a timeout" \
     || fail "4 expected rc 3, got ${RC:-none}"
+
+# deploy-test.sh's shape: an EXIT trap that wipes its root, and a stall under a timeout of its own.
+printf '%s\n' 'mkdir "$1"' 'trap "rm -rf \"\$1\"; printf wiped >\"\$1.trap\"" EXIT' "trap 'exit 143' TERM" \
+    "/usr/bin/timeout $((WATCHDOG + 10)) /bin/sleep $((WATCHDOG + 10))" >"${W}/nested.sh"
+run_capped 60 bash -- "${W}/nested.sh" "${W}/5.root" &
+pid=$!
+for ((i = 0; i < 50; i++)); do pgrep -s "${pid}" -x sleep >/dev/null && break; sleep 0.1; done
+pgrep -s "${pid}" -x sleep >/dev/null || fail '5 the stall never started'
+run_capped_stop "${pid}"
+if bounded_wait "${pid}" '5 a stall under its own timeout'; then
+    if [ ! -e "${W}/5.root" ] && [ "$(cat "${W}/5.root.trap" 2>/dev/null)" = wiped ]; then
+        pass '5 stopping the run reaches a stall under its own timeout: root removed, trap log wiped'
+    else
+        fail "5 the EXIT trap never ran: root $([ -e "${W}/5.root" ] && echo left || echo gone), trap log [$(cat "${W}/5.root.trap" 2>/dev/null)]"
+    fi
+fi
 
 [ "${fails}" -eq 0 ] || { printf '%s case(s) failed\n' "${fails}" >&2; exit 1; }
 printf 'run-capped: all cases passed\n'

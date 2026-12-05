@@ -121,6 +121,7 @@ GATE_FILTERED=0
 
 work=''
 gate=''
+nonroot_tmp=''
 # Docker creates a missing bind target as root; only those, and only empty. docs/DECISIONS.md, the-overlay-gate-removes-the-mount-points-it-caused
 absent_mounts=()
 for dir in vendor bootstrap/cache node_modules; do
@@ -129,6 +130,7 @@ done
 cleanup() {
     if [ -n "$work" ]; then rm -rf "$work"; fi
     if [ -n "$gate" ]; then rm -rf "$gate"; fi
+    if [ -n "$nonroot_tmp" ]; then rm -rf "$nonroot_tmp"; fi
     for dir in "${absent_mounts[@]}"; do
         [ -d "$here/$dir" ] || continue
         rmdir -- "$here/$dir" 2>/dev/null || printf 'check.sh: left %s in place: absent when the gate started, and it could not rmdir it\n' "$here/$dir" >&2
@@ -314,15 +316,23 @@ step 'Guard diff reads (scripts/guard-lint.sh)'
 # and in no image. docs/DECISIONS.md, the-gate-lints-every-guards-diff-reads
 "$here/scripts/guard-lint.sh"
 
-step 'The deploy lib and this gate (scripts/deploy-lib-test.sh, scripts/check-test.sh)'
+step 'The deploy lib and this gate (scripts/deploy-lib-test.sh, scripts/check-test.sh, scripts/mutant-verdict-test.sh)'
 # Host steps as root, each handed the tree it judges: they read the deploy lib from root's
 # clone and run this script against fakes. docs/DECISIONS.md, deploy-lib-is-not-vendored
 bash -- "$here/scripts/deploy-lib-test.sh" "$here"
 bash -- "$here/scripts/check-test.sh" "$here"
+bash -- "$here/scripts/mutant-verdict-test.sh" "$here"
 
 step 'The deploy script (scripts/deploy-test.sh)'
+bash -- "$here/scripts/deploy-test-guards-test.sh"
 banner_suite "$here/scripts/deploy-test.sh" 'deploy-test: all checks passed'
 banner_suite "$here/scripts/verify-test.sh" 'verify-test: all checks passed'
+
+step 'The deploy-test cases that run as nobody (scripts/deploy-test-nonroot.sh)'
+# They refuse root; nobody writes only in this 1777 dir. decision: deploy-test-runs-literal-paths-under-one-root
+nonroot_tmp=$(mktemp -d /var/tmp/orbit-nonroot.XXXXXXXX)
+chmod 1777 "$nonroot_tmp"
+runuser -u nobody -- env TMPDIR="$nonroot_tmp" bash -- "$here/scripts/deploy-test-nonroot.sh"
 
 step 'The worktree script (scripts/worktree-test.sh)'
 # A host step for the reason the one above is: shell testing shell, against a

@@ -1,0 +1,2 @@
+#!/bin/sh
+cat "${FAKE_LOG_DIR}/now"

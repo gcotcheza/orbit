@@ -1,0 +1,5 @@
+#!/bin/sh
+# Nothing may reach the real wrapper: DEPLOY_GIT is the seam, and this proves it.
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/git-as.argv"
+echo 'git-as: this test must never reach the real checkout' >&2
+exit 99

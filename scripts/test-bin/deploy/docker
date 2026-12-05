@@ -1,0 +1,49 @@
+#!/bin/bash
+# compose.sh's argv reaches this; what follows its fixed prefix is answered below, as compose.
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/docker.argv"
+case "$1" in
+    inspect) printf 'exit 1: horizon:status said inactive\n' ;;
+    pull) [ -z "${FAKE_PULL_FAIL:-}" ] || { printf 'Error response from daemon: registry down\n' >&2; exit 1; }
+        [ -z "${FAKE_PULL_HANG:-}" ] || exec sleep 3; exit 0 ;;
+    image) case "$5" in nodigest*) ;; *) printf '%s@sha256:digest-of-%s\n' "${5%%[:@]*}" "$5" ;; esac; exit 0 ;;
+    compose) shift ;;
+    *) exit 0 ;;
+esac
+dir=''
+while :; do
+    case "$1" in
+        --project-directory) dir=$2; shift 2 ;;
+        -p|-f|--env-file) shift 2 ;;
+        *) break ;;
+    esac
+done
+case " $* " in
+    *' config '*) printf '{"name":"orbit","services":{"app":{"image":"orbit/app:latest","build":{"context":"%s","dockerfile":"docker/app/Dockerfile"},"volumes":[{"type":"bind","source":"%s","target":"/var/www/html"}]}}}\n' "${dir}" "${dir}"; exit 0 ;;
+esac
+
+# FAKE_HEALTHCHECKED is which services docker checks at all; FAKE_HEALTHY_AFTER is
+# how many `ps` calls each answers `health: starting` before it turns healthy.
+health_of() {
+    case " ${FAKE_HEALTHCHECKED} " in
+        *" $1 "*) ;;
+        *) return 0 ;;
+    esac
+    case " ${FAKE_UNHEALTHY} " in *" $1 "*) printf ' (unhealthy)'; return 0 ;; esac
+    seen=$(( $(cat "${FAKE_LOG_DIR}/health.$1" 2>/dev/null || echo 0) + 1 ))
+    printf '%s' "${seen}" > "${FAKE_LOG_DIR}/health.$1"
+    if [ "${seen}" -gt "${FAKE_HEALTHY_AFTER}" ]; then printf ' (healthy)'; else printf ' (health: starting)'; fi
+}
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/compose.argv"
+if [ -n "${FAKE_COMPOSE_FAIL:-}" ]; then
+    case "$*" in
+        *"${FAKE_COMPOSE_FAIL}"*) printf 'compose: %s failed\n' "${FAKE_COMPOSE_FAIL}" >&2; exit 1 ;;
+    esac
+fi
+# bash strips "${*##* }" word by word, so the service is the last argument, taken as one.
+for svc in "$@"; do :; done
+case "$*" in
+    'ps -q '*) printf 'cid-%s\n' "${svc}" ;;
+    'ps '*) printf 'NAME STATUS\norbit-%s-1 Up 2 seconds%s\n' "${svc}" "$(health_of "${svc}")" ;;
+    *ps*) printf 'NAME STATUS\norbit-app-1 Up 2 hours\n' ;;
+esac
+exit 0
