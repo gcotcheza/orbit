@@ -34,6 +34,25 @@ health_of() {
     if [ "${seen}" -gt "${FAKE_HEALTHY_AFTER}" ]; then printf ' (healthy)'; else printf ' (health: starting)'; fi
 }
 printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/compose.argv"
+# Real compose refuses an exec or run whose first word after its options names no service.
+service_of() { # <exec|run> <its args...>: the word compose reads as the service
+    shift
+    while :; do
+        case "$1" in
+            -u|-w|-e|--user|--workdir|--env|--index|--entrypoint|--name|-v|--volume|-p|--publish) shift 2 || return ;;
+            -*) shift ;;
+            *) printf '%s' "${1:-}"; return ;;
+        esac
+    done
+}
+case "$1" in
+    exec|run)
+        named=$(service_of "$@")
+        case "${named}" in
+            app|horizon|scheduler|web|assets|postgres|redis-data-owner|redis) ;;
+            *) printf 'no such service: %s\n' "${named}" >&2; exit 2 ;;
+        esac ;;
+esac
 if [ -n "${FAKE_COMPOSE_FAIL:-}" ]; then
     case "$*" in
         *"${FAKE_COMPOSE_FAIL}"*) printf 'compose: %s failed\n' "${FAKE_COMPOSE_FAIL}" >&2; exit 1 ;;
