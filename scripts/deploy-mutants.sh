@@ -209,6 +209,9 @@ mutant 'a run line runs another case'"'"'s deploy.sh' deploy-test.sh \
 mutant 'a case the list does not name is laid' deploy-test-cases.txt \
     '/^usage$/d' \
     'the cases laid here and those scripts/deploy-test-cases.txt lists differ'
+mutant 'the docker fake runs an exec naming no service' test-bin/deploy/docker \
+    "/^            \*) printf 'no such service: /d" \
+    'the docker fake refuses an exec naming no service, as compose does'
 mutant 'a root dir of any owner or mode passes' lib/gate/deploy-test-guards.sh \
     's/ \&\& \[ "\$(\/usr\/bin\/stat -c .%u %a. -- "\$1")" = "0 \$2" \]$//' \
     'a directory another uid owns is not root'"'"'s' 'a root directory of another mode is not the one asked for' \

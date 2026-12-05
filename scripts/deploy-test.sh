@@ -441,10 +441,10 @@ contains "the checkout's own copy refuses and names fleet-deploy" "${OUT}" \
     "is at or inside ROOT ${ROOT}, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
 
-# Only the case dir is handed to 65534, which cannot reach it through the 0700 run root; all root runs stays root's.
+# Only the case dir is handed to 65534, which cannot reach it through the 0700 run root; everything root runs stays root's.
 fixture app-owned
 dt_dir_is_roots /srv/deploy-test/orbit 700 || { fail 'the run root is not root 0700, so no case dir is handed to another uid'; exit 1; }
-/usr/bin/chown 65534 /srv/deploy-test/orbit/app-owned
+/usr/bin/chown 65534 /srv/deploy-test/orbit/app-owned || { fail 'the app-owned case dir could not be handed to 65534'; exit 1; }
 deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/app-owned/bin:/usr/sbin:/usr/bin:/sbin:/bin \
@@ -783,6 +783,21 @@ equals 'and the baseline comes before the verification' \
     "$(logged verify.argv | tr '\n' '|')" '--before|--backend-only|'
 equals 'and each call names the checkout being deployed, not the battery default' \
     "$(logged verify.env | sort -u)" "ORBIT_DIR=${ROOT}"
+
+# --- 6b. the docker fake refuses an exec naming no service, as compose does -----
+fixture docker-service
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/docker-service/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/docker-service/bin/docker compose --project-directory "${ROOT}" -p orbit exec -T php true 2>&1)"; deploy_done
+contains 'the docker fake refuses an exec naming no service, as compose does' "${OUT}" 'no such service: php'
+equals 'and exits 2 for it' "${RUN_RC}" 2
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/docker-service/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/docker-service/bin/docker compose --project-directory "${ROOT}" -p orbit exec -T app true 2>&1)"; deploy_done
+equals 'the docker fake lets an exec naming app through' "${RUN_RC}" 0
+absent 'and refuses nothing there' "${OUT}" 'no such service'
 
 # --- 7. each moved file turns its own step on --------------------------------
 fixture moved-composer composer
@@ -1248,8 +1263,8 @@ fixture e2e-preflight
 install -m 0755 "${SCRIPT_DIR}/e2e.sh" "${CASE}/scripts/e2e.sh"
 : >"${CASE}/e2e-ledger"
 dt_dir_is_roots /srv/deploy-test/orbit 700 || { fail 'the run root is not root 0700, so no case dir is handed to another uid'; exit 1; }
-chmod 0700 /srv/deploy-test/orbit/e2e-preflight
-/usr/bin/chown 65534 /srv/deploy-test/orbit/e2e-preflight
+chmod 0700 /srv/deploy-test/orbit/e2e-preflight || { fail 'the e2e-preflight case dir could not be made 0700'; exit 1; }
+/usr/bin/chown 65534 /srv/deploy-test/orbit/e2e-preflight || { fail 'the e2e-preflight case dir could not be handed to 65534'; exit 1; }
 deploy_ready
 OUT="$(deploy_env; unset E2E_LANE_TREE DEPLOY_LIB_TEST_CLONE
     GATE_LEDGER=/srv/deploy-test/orbit/e2e-preflight/e2e-ledger \

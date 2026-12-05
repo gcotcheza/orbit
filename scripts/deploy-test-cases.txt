@@ -28,6 +28,7 @@ classifier-refused
 classifier-misused
 classifier-broke
 deploy
+docker-service
 moved-composer
 moved-docker
 moved-compose
