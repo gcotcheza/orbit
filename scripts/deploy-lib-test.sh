@@ -266,7 +266,8 @@ contains 'and so is a scratch root named through a symlink' \
 
 # Each caller asks the helper; a fake mktemp records where it was asked and stops the script there.
 cp "${SCRIPTS}/deploy-mutants.sh" "${SCRIPTS}/e2e-gate-test.sh" "${LANE_TREE}/scripts/"
-cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${SCRIPTS}/lib/gate/harness-copy.sh" "${LANE_TREE}/scripts/lib/gate/"
+cp "${SCRIPTS}/lib/gate/lane-work-dir.sh" "${SCRIPTS}/lib/gate/harness-copy.sh" "${SCRIPTS}/lib/gate/test-root.sh" "${LANE_TREE}/scripts/lib/gate/"
+mkdir -p "${LANE_TREE}/scripts/test-bin" && cp -r "${SCRIPTS}/test-bin/e2e-gate" "${SCRIPTS}/test-bin/e2e-gate-installers" "${LANE_TREE}/scripts/test-bin/"
 printf 'DEPLOY_LIB=%s/no-lib\ndeploy_lib_ready() { :; }\n' "${WORK}" >"${LANE_TREE}/scripts/lib/gate/deploy-lib.sh"
 : >"${LANE_TREE}/scripts/lib/gate/run-capped.sh"
 : >"${LANE_TREE}/scripts/lib/gate/mutant-verdict.sh"
