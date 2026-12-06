@@ -134,8 +134,10 @@ equals 'and once its run returned, with any rc, wipes a left root itself before 
     '1:    dt_wipe_left_root /srv/deploy-test /srv/deploy-test/orbit /srv/deploy-test/orbit.lock|    mutant_root_absent'
 equals 'and copies each mutant from its sealed copies, never from the caller'"'"'s tree' \
     "$(grep -cxF 'harness_copy "${SCRIPT_DIR}" "${PRISTINE}" && harness_copy "${DEPLOY_LIB}" "${PRISTINE_LIB}" || exit 1' "${MUT}"):$(grep -cE '^ +cp .*"\$\{(SCRIPT_DIR|DEPLOY_LIB)\}' "${MUT}")" 1:0
+equals 'and lays each mutant the runbook from its sealed copy, which verify-test.sh reads beside its scripts/' \
+    "$(grep -cxF 'harness_copy "${SCRIPT_DIR%/*}/.claude/commands" "${PRISTINE_RUNBOOK}" || exit 1' "${MUT}"):$(grep -cxF '    mkdir -p "${dir}/.claude" && cp -r "${PRISTINE_RUNBOOK}" "${dir}/.claude/commands" || exit "${MUTANT_STOP}"' "${MUT}")" 1:1
 equals 'and times each run from just before its launch' \
-    "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \'
+    "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" DEPLOY_MD="${dir}/.claude/commands/deploy.md" \'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
 equals 'and a slot turns that stop into the 255 that stops xargs' \

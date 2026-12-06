@@ -4,15 +4,29 @@
 # a StartedAt through `date -d`, an awk over log timestamps, and the cookie lift.
 #
 #   scripts/verify-test.sh
-#   cp -r scripts /tmp/o && bash /tmp/o/verify-test.sh   (a copy judges its own verify.sh)
+#   cp -r scripts .claude /tmp/o && bash /tmp/o/scripts/verify-test.sh   (a copy judges its own verify.sh and deploy.md)
 #
 # It never reads /var/www/orbit, never runs docker and never reaches the network.
 set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 VERIFY_SH="${SCRIPT_DIR}/verify.sh"
-# Committed fakes, so PATH names no generated directory. decision: host-suites-run-committed-fakes
-VERIFY_BIN="${SCRIPT_DIR}/test-bin/verify"
+# shellcheck source=scripts/lib/gate/test-root.sh
+. "${SCRIPT_DIR}/lib/gate/test-root.sh"
+TR_SUITE=verify-test
+tr_take_root /srv/deploy-test /srv/deploy-test/orbit-verify-test /srv/deploy-test/orbit-verify-test.lock || exit 1
+trap 'tr_drop_root /srv/deploy-test /srv/deploy-test/orbit-verify-test' EXIT
+# The committed fakes and the runbook's fences, in a literal dir, as the root guard reads only literal PATH and
+# script text. decision: host-suites-run-committed-fakes
+(
+    umask 022
+    mkdir -- /srv/deploy-test/orbit-verify-test/bin || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/verify/curl" /srv/deploy-test/orbit-verify-test/bin/curl || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/verify/docker" /srv/deploy-test/orbit-verify-test/bin/docker || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/verify/find" /srv/deploy-test/orbit-verify-test/bin/find || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/verify/sleep" /srv/deploy-test/orbit-verify-test/bin/sleep || exit 1
+) || { printf 'verify-test: REFUSED: could not copy the fakes into /srv/deploy-test/orbit-verify-test\n' >&2; exit 1; }
+FENCES=/srv/deploy-test/orbit-verify-test
 
 fails=0
 pass() { printf 'ok   %s\n' "$*"; }
@@ -37,7 +51,7 @@ equals() {
 }
 
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK}"' EXIT
+trap 'rm -rf "${WORK}"; tr_drop_root /srv/deploy-test /srv/deploy-test/orbit-verify-test' EXIT
 
 NOW=$(date -u +%s)
 iso()   { date -u -d "@$1" '+%Y-%m-%dT%H:%M:%S.000000000Z'; }
@@ -67,7 +81,7 @@ built_on_disk() {
 
 run_verify() {
     OUT="$(env \
-        PATH="${VERIFY_BIN}:/usr/bin:/bin" \
+        PATH=/srv/deploy-test/orbit-verify-test/bin:/usr/bin:/bin \
         FAKE_LOG_DIR="${CASE}" \
         FAKE_STARTED="${STARTED:-${STARTED_NEW}}" \
         FAKE_STATUS="${STATUS:-}" \
@@ -512,7 +526,7 @@ untimed=$(grep -cv -- '--connect-timeout' "${CASE}/curl.argv")
 equals 'and --connect-timeout' "${untimed}" '0'
 
 # --- 12. the runbook's two verify blocks, run against a stand-in folder -------
-DEPLOY_MD="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
+DEPLOY_MD="${SCRIPT_DIR}/../.claude/commands/deploy.md"
 STAND_IN="${WORK}/deploy-src"
 RUN_UID=$(id -u)
 
@@ -536,26 +550,31 @@ swap() {
 
 stand_in_fences() {
     local q="'"
-    fence_with "${DEPLOY_MD}" 'show main:scripts/verify.sh' > "${WORK}/fence-a.sh" \
+    fence_with "${DEPLOY_MD}" 'show main:scripts/verify.sh' > "${FENCES}/fence-a.sh" \
         || { fail 'fence A (the mirror read of verify.sh) is not exactly one bash block in deploy.md'; return 1; }
-    fence_with "${DEPLOY_MD}" "orbit-verify.sh${q} EXIT" > "${WORK}/fence-b.sh" \
+    fence_with "${DEPLOY_MD}" "orbit-verify.sh${q} EXIT" > "${FENCES}/fence-b.sh" \
         || { fail 'fence B (the trap on orbit-verify.sh) is not exactly one bash block in deploy.md'; return 1; }
-    swap 'the mirror read' "${WORK}/fence-a.sh" 'git --git-dir=[^ ]+ show main:scripts/verify\.sh' \
+    swap 'the mirror read' "${FENCES}/fence-a.sh" 'git --git-dir=[^ ]+ show main:scripts/verify\.sh' \
         "printf ${q}echo VERIFY-RAN\\\\n${q}" || return 1
-    swap 'the root uid in the folder pattern' "${WORK}/fence-a.sh" '(\) in .?)0([\ ])' "\\1${RUN_UID}\\2" || return 1
-    swap 'the root uid in the file check' "${WORK}/fence-b.sh" "(= .)0( 600.)" "\\1${RUN_UID}\\2" || return 1
-    swap 'the folder in fence A' "${WORK}/fence-a.sh" '/var/lib/fleet/deploy-src' "${STAND_IN}" || return 1
-    swap 'the folder in fence B' "${WORK}/fence-b.sh" '/var/lib/fleet/deploy-src' "${STAND_IN}" || return 1
-    if grep -qE '/var/lib/fleet|git ' "${WORK}/fence-a.sh" "${WORK}/fence-b.sh"; then
+    swap 'the root uid in the folder pattern' "${FENCES}/fence-a.sh" '(\) in .?)0([\ ])' "\\1${RUN_UID}\\2" || return 1
+    swap 'the root uid in the file check' "${FENCES}/fence-b.sh" "(= .)0( 600.)" "\\1${RUN_UID}\\2" || return 1
+    swap 'the folder in fence A' "${FENCES}/fence-a.sh" '/var/lib/fleet/deploy-src' "${STAND_IN}" || return 1
+    swap 'the folder in fence B' "${FENCES}/fence-b.sh" '/var/lib/fleet/deploy-src' "${STAND_IN}" || return 1
+    if grep -qE '/var/lib/fleet|git ' "${FENCES}/fence-a.sh" "${FENCES}/fence-b.sh"; then
         fail 'a stand-in still names the real folder or git'
         return 1
     fi
-    cp -- "${WORK}/fence-a.sh" "${WORK}/fence-a-fail.sh"
-    swap 'the mirror read in the failing stand-in' "${WORK}/fence-a-fail.sh" 'printf .echo VERIFY-RAN[^ ]*' 'false' || return 1
+    cp -- "${FENCES}/fence-a.sh" "${FENCES}/fence-a-fail.sh"
+    swap 'the mirror read in the failing stand-in' "${FENCES}/fence-a-fail.sh" 'printf .echo VERIFY-RAN[^ ]*' 'false' || return 1
 }
 
-run_fence() {
-    OUT=$(bash -- "${WORK}/fence-$1.sh" 2>&1)
+run_fence() { # a | b | a-fail: each fence by its literal path, the only form the root guard reads
+    case $1 in
+        a) OUT=$(bash -- /srv/deploy-test/orbit-verify-test/fence-a.sh 2>&1) ;;
+        b) OUT=$(bash -- /srv/deploy-test/orbit-verify-test/fence-b.sh 2>&1) ;;
+        a-fail) OUT=$(bash -- /srv/deploy-test/orbit-verify-test/fence-a-fail.sh 2>&1) ;;
+        *) fail "no fence $1"; return 1 ;;
+    esac
     STATUS_RC=$?
 }
 

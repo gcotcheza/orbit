@@ -11,13 +11,28 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 [ $# -eq 1 ] && [ -f "$1/scripts/check.sh" ] || { printf 'usage: check-test.sh <tree with scripts/check.sh>\n' >&2; exit 2; }
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+# shellcheck source=scripts/lib/gate/test-root.sh
+. "${SCRIPT_DIR}/lib/gate/test-root.sh"
+TR_SUITE=check-test
+tr_take_root /srv/worker-scratch /srv/worker-scratch/orbit-check-test /srv/worker-scratch/orbit-check-test.lock || exit 1
+trap 'tr_drop_root /srv/worker-scratch /srv/worker-scratch/orbit-check-test' EXIT
+# The committed fakes, copied to a literal dir, as the root guard reads only literal PATH text; runuser is in /usr/sbin.
+# decision: host-suites-run-committed-fakes
+(
+    umask 022
+    mkdir -- /srv/worker-scratch/orbit-check-test/bin /srv/worker-scratch/orbit-check-test/node || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/check/docker" /srv/worker-scratch/orbit-check-test/bin/docker || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/check/git" /srv/worker-scratch/orbit-check-test/bin/git || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/check/tar" /srv/worker-scratch/orbit-check-test/bin/tar || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/check-node/node" /srv/worker-scratch/orbit-check-test/node/node || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/check-node/npm" /srv/worker-scratch/orbit-check-test/node/npm || exit 1
+) || { printf 'check-test.sh: REFUSED: could not copy the fakes into /srv/worker-scratch/orbit-check-test\n' >&2; exit 1; }
+CHECK_BIN=/srv/worker-scratch/orbit-check-test/bin
 TREE="$(cd -- "$1" && pwd -P)"
 WORK="$(mktemp -d)"
-trap 'rm -rf "${WORK:?}"' EXIT
+trap 'rm -rf "${WORK:?}"; tr_drop_root /srv/worker-scratch /srv/worker-scratch/orbit-check-test' EXIT
 chmod 755 "${WORK}"
-# Committed fakes, so PATH names no generated directory; runuser is in /usr/sbin. decision: host-suites-run-committed-fakes
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
-CHECK_BIN="${SCRIPT_DIR}/test-bin/check"
 ZEROS=0000000000000000000000000000000000000000
 
 fails=0
@@ -58,7 +73,7 @@ run_check() {
     shift
     started=$(date +%s)
     OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME \
-        PATH="${CHECK_BIN}:/usr/sbin:/usr/bin:/bin" GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
+        PATH=/srv/worker-scratch/orbit-check-test/bin:/usr/sbin:/usr/bin:/bin GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
         FAKE_LOG="${C}/docker.log" FAKE_GIT_LOG="${C}/git.log" FAKE_SCRIPTS_LIST="${C}/scripts.list" \
         FAKE_MADE="${C}/made.log" FAKE_STDIN="${C}/stdin.log" FAKE_GIT_HEAD="${ZEROS}" "$@" \
         timeout 120 bash -- "${R}/scripts/check.sh" ${mode/#-/} 2>&1)"
@@ -465,7 +480,7 @@ refused_red '12 a deploy suite that prints its banner and exits 1' 'deploy-test.
 
 # --- 13. the stock-image floors wrapper, run for real against the fake docker (card 1414) ----
 floors_run() { # [VAR=value...]: the wrapper over orbit/web:ci
-    OUT="$(cd "${R}" && env PATH="${CHECK_BIN}:/usr/sbin:/usr/bin:/bin" FAKE_LOG="${C}/docker.log" "$@" \
+    OUT="$(cd "${R}" && env PATH=/srv/worker-scratch/orbit-check-test/bin:/usr/sbin:/usr/bin:/bin FAKE_LOG="${C}/docker.log" "$@" \
         bash -- "${R}/scripts/stock-image-floors.sh" orbit/web:ci 2>&1)"
     RC=$?
 }
