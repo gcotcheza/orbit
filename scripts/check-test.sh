@@ -570,6 +570,10 @@ OUT="$(tr_drop_root "${TRP}" "${TRP}/drop-safe" 2>&1; tr_drop_root "${TRP}" "${T
 [ ! -e "${TRP}/drop-safe" ] && pass '15 test-root: drop removes a run dir only root can write' || fail '15 test-root: drop left a safe run dir'
 contains '15 test-root: drop refuses a run dir others can write' "${OUT}" "${TRP}/drop-open is left in place"
 [ -d "${TRP}/drop-open" ] && pass '15 test-root: and that dir stays' || fail '15 test-root: drop removed a run dir others can write'
+mkdir -m 755 "${TRO}/drop-run"
+OUT="$(tr_drop_root "${TRO}" "${TRO}/drop-run" 2>&1)"
+contains '15 test-root: drop refuses a run dir under a parent others can write' "${OUT}" "${TRO}/drop-run is left in place"
+[ -d "${TRO}/drop-run" ] && pass '15 test-root: and the run dir under that parent stays' || fail '15 test-root: drop removed a run dir under a parent others can write'
 
 if [ "${fails}" -ne 0 ]; then
     printf '\ncheck-test: %s check(s) failed\n' "${fails}" >&2
