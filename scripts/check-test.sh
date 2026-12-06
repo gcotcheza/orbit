@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh from a copy of <tree>'s scripts/ in a throwaway root, git and docker faked:
-# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, and each refusal's red row.
+# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, each refusal's red row, and the test-root lock helper.
 # On the host as root, as the gate's other host suites. docs/DECISIONS.md, deploy-lib-is-not-vendored
 #
 #   bash scripts/check-test.sh <tree>
@@ -536,6 +536,40 @@ ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
 run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
 equals '14 after exactly one npm ci' "$(npm_cis)" 1
+
+# --- 15. lib/gate/test-root.sh: one run at a time, a killed run's dir cleared, an open dir refused --
+TRP=/srv/worker-scratch/orbit-check-test/tr-parent
+mkdir -m 755 "${TRP}" "${TRP}/run" && : >"${TRP}/run/left-by-a-killed-run"
+flock "${TRP}/run.lock" sh -c ': >"$1"; sleep 3' _ "${TRP}/holding" 9<&- &
+HOLDER=$!
+for _ in $(seq 50); do [ -e "${TRP}/holding" ] && break; sleep 0.1; done
+T0="$(date +%s%N)"
+OUT="$(tr_take_root "${TRP}" "${TRP}/run" "${TRP}/run.lock" 2>&1 && echo TAKEN)"
+WAITED_MS=$(( ($(date +%s%N) - T0) / 1000000 ))
+wait "${HOLDER}"
+contains '15 test-root: a second run takes the dir once the lock is free' "${OUT}" 'TAKEN'
+[ "${WAITED_MS}" -ge 2000 ] && pass '15 test-root: it waited for the run holding the lock' \
+    || fail "15 test-root: it waited for the run holding the lock — it took ${WAITED_MS} ms"
+[ -d "${TRP}/run" ] && [ ! -e "${TRP}/run/left-by-a-killed-run" ] && pass "15 test-root: a killed run's dir is removed and made afresh" \
+    || fail "15 test-root: a killed run's dir is removed and made afresh — $(ls -la "${TRP}/run" 2>&1)"
+mkdir -m 777 "${TRP}/open-run"
+OUT="$(tr_take_root "${TRP}" "${TRP}/open-run" "${TRP}/open-run.lock" 2>&1)"
+contains "15 test-root: a killed run's dir others can write is refused" "${OUT}" 'is not a real directory only root can write, so it stays'
+TRO=/srv/worker-scratch/orbit-check-test/tr-open
+mkdir -m 777 "${TRO}"
+OUT="$(tr_take_root "${TRO}" "${TRO}/run" "${TRO}/run.lock" 2>&1)"
+contains '15 test-root: a parent others can write is refused' "${OUT}" "${TRO} is not a real directory only root can write"
+[ ! -e "${TRO}/run" ] && pass '15 test-root: and no run dir is made in it' || fail '15 test-root: a run dir was made in a parent others can write'
+ln -s "${TRP}/lock-target" "${TRP}/sym-run.lock"
+OUT="$(tr_take_root "${TRP}" "${TRP}/sym-run" "${TRP}/sym-run.lock" 2>&1)"
+contains '15 test-root: a lock that is a symlink is refused' "${OUT}" "the lock ${TRP}/sym-run.lock is a symlink"
+[ ! -e "${TRP}/lock-target" ] && [ ! -e "${TRP}/sym-run" ] && pass '15 test-root: and nothing is written through it' \
+    || fail '15 test-root: the symlinked lock was followed or a run dir was made'
+mkdir -m 755 "${TRP}/drop-safe" && mkdir -m 777 "${TRP}/drop-open"
+OUT="$(tr_drop_root "${TRP}" "${TRP}/drop-safe" 2>&1; tr_drop_root "${TRP}" "${TRP}/drop-open" 2>&1)"
+[ ! -e "${TRP}/drop-safe" ] && pass '15 test-root: drop removes a run dir only root can write' || fail '15 test-root: drop left a safe run dir'
+contains '15 test-root: drop refuses a run dir others can write' "${OUT}" "${TRP}/drop-open is left in place"
+[ -d "${TRP}/drop-open" ] && pass '15 test-root: and that dir stays' || fail '15 test-root: drop removed a run dir others can write'
 
 if [ "${fails}" -ne 0 ]; then
     printf '\ncheck-test: %s check(s) failed\n' "${fails}" >&2

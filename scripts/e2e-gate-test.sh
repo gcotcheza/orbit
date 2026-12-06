@@ -36,7 +36,7 @@ chmod 0711 "${WORK}"
 export FAKE_SHA=0123456789abcdef0123456789abcdef01234567
 
 # Root never writes a path in a tree after handing it to uid 115, which could swap any element for a link.
-as_app() { setpriv --reuid=115 --regid=119 --clear-groups "$@"; }
+as_app() { setpriv --reuid=115 --regid=119 --clear-groups "$@" 9<&-; }
 export -f as_app
 
 # Stub installers for e2e.sh's own install `sh -c`: FAKE_MOVE=<tool> moves its lock mid-install, FAKE_FAIL=<tool> fails it.

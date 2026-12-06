@@ -9,6 +9,10 @@
 # It never reads /var/www/orbit, never runs docker and never reaches the network.
 set -uo pipefail
 
+if [ "$(id -u)" -ne 0 ]; then
+    printf 'verify-test.sh: runs only as root: it takes a root lock in /srv/deploy-test\n' >&2
+    exit 1
+fi
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 VERIFY_SH="${SCRIPT_DIR}/verify.sh"
 # shellcheck source=scripts/lib/gate/test-root.sh
