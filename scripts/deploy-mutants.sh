@@ -117,7 +117,7 @@ run_mutant() {
     started=${SECONDS}
     # setsid: stopping the harness must take the deploy it is running with it,
     # or an orphan writes into a directory this script is already removing.
-    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
+    TMPDIR="${dir}/tmp" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \
         run_capped "${HARNESS_TIMEOUT}" bash -- "${harness}" "${harness_args[@]}" >"${log}" 2>&1 &
     pid=$!
     (

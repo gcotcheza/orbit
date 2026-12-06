@@ -1,0 +1,15 @@
+#!/bin/bash
+# check-test.sh's git: logs its argv. FAKE_GIT_FIRST is the flag a seam carries and must come first.
+if [ -n "${FAKE_GIT_FIRST:-}" ]; then
+    [ "$1" = "${FAKE_GIT_FIRST}" ] || { printf 'FAKE GIT: expected %s first, got %s\n' "${FAKE_GIT_FIRST}" "$1" >&2; exit 97; }
+    shift
+fi
+case "$1" in -C) shift 2 ;; esac
+printf '%s\n' "$*" >>"${FAKE_GIT_LOG}"
+case "$*" in
+    *'-- scripts') cat "${FAKE_SCRIPTS_LIST}" ;;
+    ls-files*) [ -z "${FAKE_GIT_FILES-x}" ] || { read -ra files <<<"${FAKE_GIT_FILES-composer.json scripts/check.sh}"; printf '%s\0' "${files[@]}"; } ;;
+    rev-parse*) [ -z "${FAKE_GIT_HEAD:-}" ] && exit 98; printf '%s\n' "${FAKE_GIT_HEAD}" ;;
+    *status*) : ;;
+    *) printf 'FAKE GIT: unexpected subcommand %s\n' "$*" >&2; exit 98 ;;
+esac

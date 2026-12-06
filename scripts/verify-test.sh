@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Guards scripts/verify.sh — the post-deploy battery — against fakes in a temp
-# directory. It is the parsing that needed a test: a `docker compose ps` layout,
+# Guards scripts/verify.sh — the post-deploy battery — against the committed
+# fakes in scripts/test-bin/verify/. It is the parsing that needed a test: a `docker compose ps` layout,
 # a StartedAt through `date -d`, an awk over log timestamps, and the cookie lift.
 #
 #   scripts/verify-test.sh
-#   cp -r scripts /tmp/o && VERIFY_SH=/tmp/o/verify.sh scripts/verify-test.sh
+#   cp -r scripts /tmp/o && bash /tmp/o/verify-test.sh   (a copy judges its own verify.sh)
 #
 # It never reads /var/www/orbit, never runs docker and never reaches the network.
 set -uo pipefail
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
-VERIFY_SH="${VERIFY_SH:-${SCRIPT_DIR}/verify.sh}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+VERIFY_SH="${SCRIPT_DIR}/verify.sh"
+# Committed fakes, so PATH names no generated directory. decision: host-suites-run-committed-fakes
+VERIFY_BIN="${SCRIPT_DIR}/test-bin/verify"
 
 fails=0
 pass() { printf 'ok   %s\n' "$*"; }
@@ -49,155 +51,11 @@ LOG_CLEAN="[$(logts "$T_OLD")] production.INFO: a poll before the restart"
 LOG_DIRTY="[$(logts "$T_OLD")] production.ERROR: before the restart, so it does not count
 [$(logts "$NOW")] production.ERROR: after the restart, so it does"
 
-write_fakes() {
-    cat >"${BIN}/docker" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/docker.argv"
-field() { printf '%s' "$2" | tr ';' '\n' | sed -n "s/^$1=//p"; }
-case "$1" in
-    inspect) field "$4" "${FAKE_STARTED:-}"; exit 0 ;;
-    compose) shift ;;
-    *) exit 0 ;;
-esac
-case "$*" in
-    'ps -q '*) printf '%s\n' "${*#ps -q }" ;;
-    'ps web')
-        printf 'NAME         IMAGE   COMMAND  SERVICE  CREATED  STATUS     PORTS\n'
-        printf 'orbit-web-1  nginx   "sh"     web      2 days   Up 2 days  %s\n' \
-            "${FAKE_WEB_PORTS:-127.0.0.1:3085->8080/tcp}" ;;
-    'ps '*)
-        svc=${*#ps }
-        st=$(field "$svc" "${FAKE_STATUS:-}")
-        [ -n "$st" ] || st='Up 2 days (healthy)'
-        printf 'NAME           IMAGE  COMMAND  SERVICE  CREATED  STATUS\n'
-        printf 'orbit-%s-1  img    "sh"     %s       2 days   %s\n' "$svc" "$svc" "$st" ;;
-    *'[ -n '*SEED_USER_PASSWORD*) exit "${FAKE_PASSWORD_RC:-0}" ;;
-    *SEED_USER_PASSWORD*)         printf '%s\n' "${FAKE_SEED_PASSWORD:-hunter2}" ;;
-    *SEED_USER_EMAIL*)            printf '%s\n' "${FAKE_SEED_EMAIL:-owner@example.com}" ;;
-    *horizon:status*) printf '%s\n' "${FAKE_HORIZON:-Horizon is running.}"; exit "${FAKE_HORIZON_RC:-0}" ;;
-    *queue:failed*)   printf '%s\n' "${FAKE_FAILED:-No failed jobs found.}" ;;
-    *mail.log*)
-        if [ "${FAKE_MAIL_RC:-0}" != 0 ]; then
-            echo 'Error response from daemon: container is not running' >&2
-            exit "${FAKE_MAIL_RC}"
-        fi
-        if [ -n "${FAKE_MAIL_FILE:-}" ]; then cat "${FAKE_MAIL_FILE}"; exit 0; fi
-        printf '%s' "${FAKE_MAIL:-__ABSENT__}" ;;
-    *laravel.log*) printf '%s\n' "${FAKE_APP_LOG:-}"; exit "${FAKE_APP_LOG_RC:-0}" ;;
-esac
-exit 0
-SH
-    cat >"${BIN}/curl" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/curl.argv"
-url=''; dfile=''; prev=''
-for a in "$@"; do
-    [ "$prev" = '-D' ] && dfile=$a
-    prev=$a
-    url=$a
-done
-head_only=0; code_only=0; nl_code=0; side=edge
-case " $* " in *' -sI '*) head_only=1 ;; esac
-case "$*" in *'-o /dev/null'*) code_only=1 ;; esac
-fail_flag=0
-case " $* " in *' -sf '*) fail_flag=1 ;; esac
-case "$*" in *'\n%{http_code}'*) nl_code=1 ;; esac
-case "$*" in *'Host: '*) side=loop ;; esac
-
-bundle=${FAKE_BUNDLE_LOOP:-build/assets/app-aaa111.js}
-[ "$side" = edge ] && bundle=${FAKE_BUNDLE_EDGE:-$bundle}
-[ "$bundle" = none ] && bundle=''
-headers=''; body=''; code=200
-case "$url" in
-    */up) body='Application up' ;;
-    */sw.js)
-        headers='content-type: application/javascript; charset=utf-8'
-        body="const PRECACHE = [\"/${FAKE_SW_BUNDLE:-$bundle}\"];"
-        if [ "$head_only" = 0 ]; then
-            echo get >> "${FAKE_LOG_DIR}/sw.gets"
-            if [ "$(wc -l < "${FAKE_LOG_DIR}/sw.gets")" -le "${FAKE_SW_BAD:-0}" ]; then
-                case "${FAKE_SW_HOW:-empty}" in
-                    empty) body='' ;;
-                    partial) printf 'const PRE'; exit 28 ;;
-                    502) code=502; body='<html><body>502 Bad Gateway</body></html>' ;;
-                esac
-            elif [ "${FAKE_SW_STREAM:-0}" = 1 ]; then
-                # Like curl: the name first, then more, and 23 once the reader has gone.
-                trap '' PIPE
-                printf '%s\n' "$body" || exit 23
-                "${FAKE_REAL_SLEEP}" 0.5
-                i=0
-                while [ "$i" -lt 2000 ]; do
-                    printf '%s\n' "// precache padding line $i" || exit 23
-                    i=$((i + 1))
-                done
-                exit 0
-            fi
-        fi ;;
-    */manifest.webmanifest) headers='content-type: application/manifest+json' ;;
-    */build/assets/*.js) headers="cache-control: ${FAKE_ASSET_CC:-public, max-age=31536000, immutable}" ;;
-    */sanctum/csrf-cookie)
-        code=${FAKE_CSRF_CODE:-204}
-        headers="set-cookie: XSRF-TOKEN=${FAKE_XSRF:-tok%3D}; Path=/
-set-cookie: orbit-session=guest1; Path=/; HttpOnly" ;;
-    */login)
-        code=${FAKE_LOGIN_CODE:-200}
-        headers="set-cookie: XSRF-TOKEN=tok2%3D; Path=/
-set-cookie: orbit-session=${FAKE_AUTHED:-authed1}; Path=/; HttpOnly" ;;
-    */api/watchlist) code=${FAKE_PROBE_CODE:-401} ;;
-    */api/me)
-        case "$*" in
-            *"${FAKE_AUTHED:-authed1}"*)
-                code=${FAKE_ME_AUTHED_CODE:-200}
-                body='{"email":"owner@example.com","id":1,"name":"Ghie"}' ;;
-            *)
-                code=${FAKE_ME_GUEST_CODE:-401}
-                body='{"message":"Unauthenticated."}' ;;
-        esac ;;
-    *)
-        headers="${FAKE_SHELL_HEADERS:-content-security-policy: default-src 'self'; script-src 'self'
-cf-cache-status: DYNAMIC}"
-        body="<script src=\"/${bundle}\"></script>" ;;
-esac
-
-if [ -n "$dfile" ]; then
-    { printf 'HTTP/1.1 %s\n' "$code"; [ -n "$headers" ] && printf '%s\n' "$headers"; } >"$dfile"
-fi
-if [ "$fail_flag" = 1 ] && [ "$code" -ge 400 ]; then exit 22; fi
-if [ "$head_only" = 1 ]; then
-    printf 'HTTP/1.1 %s\r\n' "$code"
-    [ -n "$headers" ] && printf '%s\r\n' "$headers"
-    exit 0
-fi
-if [ "$code_only" = 1 ]; then printf '%s' "$code"; exit 0; fi
-[ -n "$body" ] && printf '%s\n' "$body"
-[ "$nl_code" = 1 ] && printf '\n%s' "$code"
-exit 0
-SH
-    cat >"${BIN}/sleep" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/sleep.argv"
-SH
-    cat >"${BIN}/find" <<'SH'
-#!/bin/sh
-printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/find.argv"
-i=1
-while [ "$i" -le "${FAKE_ROOT_OWNED:-0}" ]; do
-    printf 'root-owned-%s\n' "$i"
-    i=$((i + 1))
-done
-exit 0
-SH
-    chmod 0755 "${BIN}"/*
-}
-
 fixture() {
     CASE="${WORK}/$1"
     ROOT="${CASE}/root"
-    BIN="${CASE}/bin"
     SNAP="${CASE}/baseline"
-    mkdir -p "${ROOT}" "${BIN}"
-    write_fakes
+    mkdir -p "${ROOT}"
     built_on_disk 'assets/app-aaa111.js'
 }
 
@@ -209,7 +67,7 @@ built_on_disk() {
 
 run_verify() {
     OUT="$(env \
-        PATH="${BIN}:${PATH}" \
+        PATH="${VERIFY_BIN}:/usr/bin:/bin" \
         FAKE_LOG_DIR="${CASE}" \
         FAKE_STARTED="${STARTED:-${STARTED_NEW}}" \
         FAKE_STATUS="${STATUS:-}" \
@@ -220,7 +78,6 @@ run_verify() {
         FAKE_SW_BAD="${SW_BAD:-0}" \
         FAKE_SW_HOW="${SW_HOW:-empty}" \
         FAKE_SW_STREAM="${SW_STREAM:-0}" \
-        FAKE_REAL_SLEEP="$(command -v sleep)" \
         FAKE_MAIL_FILE="${MAIL_FILE:-}" \
         FAKE_ASSET_CC="${ASSET_CC:-}" \
         FAKE_SHELL_HEADERS="${SHELL_HEADERS:-}" \

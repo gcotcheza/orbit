@@ -135,7 +135,7 @@ equals 'and once its run returned, with any rc, wipes a left root itself before 
 equals 'and copies each mutant from its sealed copies, never from the caller'"'"'s tree' \
     "$(grep -cxF 'harness_copy "${SCRIPT_DIR}" "${PRISTINE}" && harness_copy "${DEPLOY_LIB}" "${PRISTINE_LIB}" || exit 1' "${MUT}"):$(grep -cE '^ +cp .*"\$\{(SCRIPT_DIR|DEPLOY_LIB)\}' "${MUT}")" 1:0
 equals 'and times each run from just before its launch' \
-    "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" VERIFY_SH="${dir}/scripts/verify.sh" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \'
+    "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" DEPLOY_MD="${SCRIPT_DIR%/*}/.claude/commands/deploy.md" \'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
 equals 'and a slot turns that stop into the 255 that stops xargs' \

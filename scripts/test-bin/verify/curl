@@ -1,0 +1,85 @@
+#!/bin/sh
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/curl.argv"
+url=''; dfile=''; prev=''
+for a in "$@"; do
+    [ "$prev" = '-D' ] && dfile=$a
+    prev=$a
+    url=$a
+done
+head_only=0; code_only=0; nl_code=0; side=edge
+case " $* " in *' -sI '*) head_only=1 ;; esac
+case "$*" in *'-o /dev/null'*) code_only=1 ;; esac
+fail_flag=0
+case " $* " in *' -sf '*) fail_flag=1 ;; esac
+case "$*" in *'\n%{http_code}'*) nl_code=1 ;; esac
+case "$*" in *'Host: '*) side=loop ;; esac
+
+bundle=${FAKE_BUNDLE_LOOP:-build/assets/app-aaa111.js}
+[ "$side" = edge ] && bundle=${FAKE_BUNDLE_EDGE:-$bundle}
+[ "$bundle" = none ] && bundle=''
+headers=''; body=''; code=200
+case "$url" in
+    */up) body='Application up' ;;
+    */sw.js)
+        headers='content-type: application/javascript; charset=utf-8'
+        body="const PRECACHE = [\"/${FAKE_SW_BUNDLE:-$bundle}\"];"
+        if [ "$head_only" = 0 ]; then
+            echo get >> "${FAKE_LOG_DIR}/sw.gets"
+            if [ "$(wc -l < "${FAKE_LOG_DIR}/sw.gets")" -le "${FAKE_SW_BAD:-0}" ]; then
+                case "${FAKE_SW_HOW:-empty}" in
+                    empty) body='' ;;
+                    partial) printf 'const PRE'; exit 28 ;;
+                    502) code=502; body='<html><body>502 Bad Gateway</body></html>' ;;
+                esac
+            elif [ "${FAKE_SW_STREAM:-0}" = 1 ]; then
+                # Like curl: the name first, then more, and 23 once the reader has gone.
+                trap '' PIPE
+                printf '%s\n' "$body" || exit 23
+                /bin/sleep 0.5
+                i=0
+                while [ "$i" -lt 2000 ]; do
+                    printf '%s\n' "// precache padding line $i" || exit 23
+                    i=$((i + 1))
+                done
+                exit 0
+            fi
+        fi ;;
+    */manifest.webmanifest) headers='content-type: application/manifest+json' ;;
+    */build/assets/*.js) headers="cache-control: ${FAKE_ASSET_CC:-public, max-age=31536000, immutable}" ;;
+    */sanctum/csrf-cookie)
+        code=${FAKE_CSRF_CODE:-204}
+        headers="set-cookie: XSRF-TOKEN=${FAKE_XSRF:-tok%3D}; Path=/
+set-cookie: orbit-session=guest1; Path=/; HttpOnly" ;;
+    */login)
+        code=${FAKE_LOGIN_CODE:-200}
+        headers="set-cookie: XSRF-TOKEN=tok2%3D; Path=/
+set-cookie: orbit-session=${FAKE_AUTHED:-authed1}; Path=/; HttpOnly" ;;
+    */api/watchlist) code=${FAKE_PROBE_CODE:-401} ;;
+    */api/me)
+        case "$*" in
+            *"${FAKE_AUTHED:-authed1}"*)
+                code=${FAKE_ME_AUTHED_CODE:-200}
+                body='{"email":"owner@example.com","id":1,"name":"Ghie"}' ;;
+            *)
+                code=${FAKE_ME_GUEST_CODE:-401}
+                body='{"message":"Unauthenticated."}' ;;
+        esac ;;
+    *)
+        headers="${FAKE_SHELL_HEADERS:-content-security-policy: default-src 'self'; script-src 'self'
+cf-cache-status: DYNAMIC}"
+        body="<script src=\"/${bundle}\"></script>" ;;
+esac
+
+if [ -n "$dfile" ]; then
+    { printf 'HTTP/1.1 %s\n' "$code"; [ -n "$headers" ] && printf '%s\n' "$headers"; } >"$dfile"
+fi
+if [ "$fail_flag" = 1 ] && [ "$code" -ge 400 ]; then exit 22; fi
+if [ "$head_only" = 1 ]; then
+    printf 'HTTP/1.1 %s\r\n' "$code"
+    [ -n "$headers" ] && printf '%s\r\n' "$headers"
+    exit 0
+fi
+if [ "$code_only" = 1 ]; then printf '%s' "$code"; exit 0; fi
+[ -n "$body" ] && printf '%s\n' "$body"
+[ "$nl_code" = 1 ] && printf '\n%s' "$code"
+exit 0

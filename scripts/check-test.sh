@@ -15,7 +15,9 @@ TREE="$(cd -- "$1" && pwd -P)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "${WORK:?}"' EXIT
 chmod 755 "${WORK}"
-HOST_PATH="${PATH}"
+# Committed fakes, so PATH names no generated directory; runuser is in /usr/sbin. decision: host-suites-run-committed-fakes
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+CHECK_BIN="${SCRIPT_DIR}/test-bin/check"
 ZEROS=0000000000000000000000000000000000000000
 
 fails=0
@@ -31,61 +33,9 @@ refused_red() { # <label> <reason>
     equals "$1, and records one red row" "$(ledger_rows)" "${ZEROS} ci 1"
 }
 
-# A docker that logs its argv; the FAKE_* variables answer the stack guard, fail one call, set the
-# vendor check's output, or make each `-v <src>:/var/www/html/<dir>` target of the first `compose run` and fail it;
-# FAKE_APK is the `apk list -I` an image prints, and an apk run without --pull never is refused.
-FAKE_DOCKER="${WORK}/docker"
-cat >"${FAKE_DOCKER}" <<'SH'
-#!/bin/bash
-printf '%s\n' "$*" >>"${FAKE_LOG}"
-case "$*" in
-    'compose ps -aq') eval "${FAKE_PS:-:}"; exit $? ;;
-    *project.working_dir*) eval "${FAKE_INSPECT:-:}"; exit $? ;;
-    *'com.docker.compose.project"'*) printf 'orbit-elsewhere\n'; exit 0 ;;
-    'network ls'*) eval "${FAKE_NETWORKS:-:}"; exit $? ;;
-    "network rm ${FAKE_NET_STUCK:-@@}") exit 1 ;;
-esac
-# FAKE_NODE_DIR runs each node step's own script there, FAKE_NODE_BIN's npm and node first on PATH.
-if [ -n "${FAKE_NODE_DIR:-}" ] && [[ "$*" == *' --entrypoint sh '* ]]; then
-    cd "${FAKE_NODE_DIR}" && PATH="${FAKE_NODE_BIN}:${PATH}" sh -c "${!#}"
-    exit $?
-fi
-if [ -n "${FAKE_MOUNTS:-}" ] && [ "$1 $2" = 'compose run' ]; then
-    for arg in "$@"; do
-        case "${arg}" in *:/var/www/html/*) dir=${arg#*:/var/www/html/}; mkdir -p "${dir}"; printf '%s\n' "${dir}" >>"${FAKE_MADE}" ;; esac
-    done
-    [ "${FAKE_MOUNTS}" != fill ] || touch vendor/autoload.php
-    exit 1
-fi
-case "$*" in *' sh -s vendor') cat >>"${FAKE_STDIN}"; printf '%s\n' "${FAKE_VENDOR_OUT-world-writable paths under vendor/: 0 of 2}" ;; esac
-case "$*" in 'run '*' --pull never '*) ;; 'run '*' --entrypoint apk '*) printf 'FAKE DOCKER: a run without --pull never may fetch the image\n' >&2; exit 97 ;; esac
-# shellcheck disable=SC2254
-case "$*" in ${FAKE_FAIL_ON:-@@}) exit "${FAKE_FAIL_RC:-1}" ;; esac
-case "$*" in *' --entrypoint apk '*) [ -z "${FAKE_APK:-}" ] || cat "${FAKE_APK}" ;; esac
-exit 0
-SH
+FAKE_GIT="${CHECK_BIN}/git"
 
-# A git that logs its argv. FAKE_GIT_FIRST is the flag a seam carries and must come first.
-FAKE_GIT="${WORK}/git"
-cat >"${FAKE_GIT}" <<'SH'
-#!/bin/bash
-if [ -n "${FAKE_GIT_FIRST:-}" ]; then
-    [ "$1" = "${FAKE_GIT_FIRST}" ] || { printf 'FAKE GIT: expected %s first, got %s\n' "${FAKE_GIT_FIRST}" "$1" >&2; exit 97; }
-    shift
-fi
-case "$1" in -C) shift 2 ;; esac
-printf '%s\n' "$*" >>"${FAKE_GIT_LOG}"
-case "$*" in
-    *'-- scripts') cat "${FAKE_SCRIPTS_LIST}" ;;
-    ls-files*) [ -z "${FAKE_GIT_FILES-x}" ] || { read -ra files <<<"${FAKE_GIT_FILES-composer.json scripts/check.sh}"; printf '%s\0' "${files[@]}"; } ;;
-    rev-parse*) [ -z "${FAKE_GIT_HEAD:-}" ] && exit 98; printf '%s\n' "${FAKE_GIT_HEAD}" ;;
-    *status*) : ;;
-    *) printf 'FAKE GIT: unexpected subcommand %s\n' "$*" >&2; exit 98 ;;
-esac
-SH
-chmod 755 "${FAKE_DOCKER}" "${FAKE_GIT}"
-
-# new_root <name>: C is the case, R a throwaway root holding a copy of the tree's scripts/ and .fleet/, B its PATH.
+# new_root <name>: C is the case, R a throwaway root holding a copy of the tree's scripts/ and .fleet/, B its stubs.
 new_root() {
     C="${WORK}/$1"
     B="${C}/bin"
@@ -93,8 +43,6 @@ new_root() {
     cp -a "${TREE}/scripts" "${C}/root/scripts" && cp -a "${TREE}/.fleet" "${C}/root/.fleet"
     printf '{}\n' >"${C}/root/composer.json"
     R="$(cd "${C}/root" && pwd -P)"
-    ln -s "${FAKE_DOCKER}" "${B}/docker"
-    ln -s "${FAKE_GIT}" "${B}/git"
     (cd "${R}" && find scripts -type f -print0 | sort -z) >"${C}/scripts.list"
     printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$DECISIONS_GIT" "$*" >>%s\nexit "${FAKE_DECISIONS_RC:-0}"\n' "${C}/decisions.log" >"${B}/decisions-check"
     swap /srv/engineering-standards/scripts/decisions-check.sh "${B}/decisions-check" 1 \
@@ -110,7 +58,7 @@ run_check() {
     shift
     started=$(date +%s)
     OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME \
-        PATH="${B}:${HOST_PATH}" GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
+        PATH="${CHECK_BIN}:/usr/sbin:/usr/bin:/bin" GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
         FAKE_LOG="${C}/docker.log" FAKE_GIT_LOG="${C}/git.log" FAKE_SCRIPTS_LIST="${C}/scripts.list" \
         FAKE_MADE="${C}/made.log" FAKE_STDIN="${C}/stdin.log" FAKE_GIT_HEAD="${ZEROS}" "$@" \
         timeout 120 bash -- "${R}/scripts/check.sh" ${mode/#-/} 2>&1)"
@@ -129,8 +77,7 @@ swap() {
 # --- 1. the secrets step lists the tree through CI_GIT --------------------------------------
 SEAM_CALLS="rev-parse HEAD"$'\n'"ls-files -z --cached -- scripts"$'\n'"ls-files -z --cached --others --exclude-standard"$'\n'"rev-parse HEAD"
 new_root seam
-ln -s "${FAKE_GIT}" "${B}/fake-git"
-run_check dev CI_GIT="${B}/fake-git --as=orbit" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*pint*'
+run_check dev CI_GIT="${FAKE_GIT} --as=orbit" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*pint*'
 equals '1 the stubbed Pint step stops the seamed run' "${RC}" 1
 contains '1 the run reached the secrets step' "${OUT}" 'Gitleaks (secrets)'
 contains '1 and the step after it' "${OUT}" 'Pint (code style)'
@@ -142,15 +89,13 @@ equals '1 without CI_GIT the stubbed Pint step stops the run' "${RC}" 1
 equals '1 without CI_GIT every git call is plain git' "$(cat "${C}/git.log" 2>/dev/null)" "${SEAM_CALLS}"
 
 new_root elsewhere
-ln -s "${FAKE_GIT}" "${B}/fake-git"
-run_check dev CI_GIT="${B}/fake-git --as=orbit -C /elsewhere" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log"
+run_check dev CI_GIT="${FAKE_GIT} --as=orbit -C /elsewhere" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log"
 equals '1 a seam naming another tree stops the run' "${RC}" 2
 contains '1 and the refusal names both directories' "${OUT}" 'check.sh: CI_GIT points at /elsewhere but this script runs in'
 absent '1 and nothing was listed against the wrong tree' "$(cat "${C}/seam.log" 2>/dev/null)" 'ls-files'
 
 new_root matching
-ln -s "${FAKE_GIT}" "${B}/fake-git"
-run_check dev CI_GIT="${B}/fake-git --as=orbit -C ${R}" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*pint*'
+run_check dev CI_GIT="${FAKE_GIT} --as=orbit -C ${R}" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*pint*'
 equals "1 the runbook's own pair, one tree named twice, passes the guard" "${RC}" 1
 equals '1 and still lists through the seam' "$(cat "${C}/seam.log" 2>/dev/null)" "${SEAM_CALLS}"
 
@@ -354,9 +299,8 @@ equals '6 a file a link in storage/ points at keeps its owner' "$(stat -c %u "${
 
 # --- 7. the W7 step runs the central checker first, through CI_GIT, and its finding stops the gate --
 new_root decisions-seam
-ln -s "${FAKE_GIT}" "${B}/fake-git"
-run_check dev CI_GIT="${B}/fake-git --as=orbit" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*shellcheck*'
-equals "7 the checker is handed the gate's git and this root" "$(cat "${C}/decisions.log" 2>/dev/null)" "${B}/fake-git --as=orbit|${R}"
+run_check dev CI_GIT="${FAKE_GIT} --as=orbit" FAKE_GIT_FIRST=--as=orbit FAKE_GIT_HEAD= FAKE_GIT_LOG="${C}/seam.log" FAKE_FAIL_ON='*shellcheck*'
+equals "7 the checker is handed the gate's git and this root" "$(cat "${C}/decisions.log" 2>/dev/null)" "${FAKE_GIT} --as=orbit|${R}"
 
 new_root decisions-red
 run_check dev FAKE_DECISIONS_RC=1
@@ -498,9 +442,7 @@ new_root refuse-allowlist
 run_check dev FAKE_GIT_FILES='composer.json scripts/check.sh .gitleaks.toml'
 refused_red '11 a tree carrying a gitleaks allowlist' 'the tree carries a gitleaks allowlist file'
 new_root refuse-empty-scan
-printf '#!/bin/sh\nexit 0\n' >"${B}/tar"
-chmod 755 "${B}/tar"
-run_check dev
+run_check dev FAKE_TAR_EMPTY=1
 refused_red '11 a copy that leaves the scan directory empty' 'the scan directory came out empty'
 
 # --- 12. the deploy suites pass on their banner, not on their rc alone (card 1411) ------------
@@ -523,7 +465,7 @@ refused_red '12 a deploy suite that prints its banner and exits 1' 'deploy-test.
 
 # --- 13. the stock-image floors wrapper, run for real against the fake docker (card 1414) ----
 floors_run() { # [VAR=value...]: the wrapper over orbit/web:ci
-    OUT="$(cd "${R}" && env PATH="${B}:${HOST_PATH}" FAKE_LOG="${C}/docker.log" "$@" \
+    OUT="$(cd "${R}" && env PATH="${CHECK_BIN}:/usr/sbin:/usr/bin:/bin" FAKE_LOG="${C}/docker.log" "$@" \
         bash -- "${R}/scripts/stock-image-floors.sh" orbit/web:ci 2>&1)"
     RC=$?
 }
@@ -548,40 +490,35 @@ equals '13 judging the local tag only, never one pulled in its place' "$(cat "${
 node_root() { # <name> <stamped lock>: a node work dir holding package-lock.json, stamped from <stamped lock>
     t9_root "$1" 0 stdout "${OK_REPORT}"
     N="${C}/node"
-    mkdir -p "${N}/node_modules" "${N}/scripts/tests" "${C}/nodebin"
+    mkdir -p "${N}/node_modules" "${N}/scripts/tests"
     printf 'exit 0\n' >"${N}/scripts/tests/npm-audit-allowlist.sh"
     printf '{"v": 2}\n' >"${N}/package-lock.json"
     : >"${N}/node_modules/.package-lock.json"
     printf '%s\n' "$2" >"${C}/stamped-lock"
     printf '%s  package-lock.json\n' "$(sha256sum <"${C}/stamped-lock" | cut -d' ' -f1)" >"${N}/node_modules/.package-lock.sha256"
-    printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\n' "${C}/npm.log" >"${C}/nodebin/npm"
-    printf '[ "$1" != ci ] || { rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json; }\n' >>"${C}/nodebin/npm"
-    printf '[ "$1" != ci ] || [ -z "${FAKE_NPM_MOVES_LOCK:-}" ] || echo moved >>package-lock.json\n' >>"${C}/nodebin/npm"
-    printf '#!/bin/sh\nexit 0\n' >"${C}/nodebin/node"
-    chmod 755 "${C}/nodebin/npm" "${C}/nodebin/node"
 }
 npm_cis() { grep -cx 'ci --no-audit --fund=false' "${C}/npm.log" 2>/dev/null; }
 
 node_root npm-current '{"v": 2}'
-run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 node_modules/ stamped from the current lock: the gate passes' "${RC}" 0
 equals '14 with no npm ci' "$(npm_cis)" 0
 contains '14 and every node step still runs' "$(cat "${C}/npm.log")" 'run test:js'
 
 node_root npm-stale '{"v": 1}'
-run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 node_modules/ present but stamped from an older lock: the gate passes' "${RC}" 0
 equals '14 after exactly one npm ci' "$(npm_cis)" 1
 equals '14 which restamps it from the current lock' "$(cat "${N}/node_modules/.package-lock.sha256")" "$(cd "${N}" && sha256sum package-lock.json)"
 
 node_root npm-moved '{"v": 1}'
-run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin" FAKE_NPM_MOVES_LOCK=1
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log" FAKE_NPM_MOVES_LOCK=1
 refused_red '14 a lock that moves during npm ci' 'check.sh: node_modules/ still does not match package-lock.json after npm ci'
 absent '14 and no node step runs on it' "$(cat "${C}/npm.log")" 'audit --audit-level'
 
 node_root npm-endless '{"v": 2}'
 ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
-run_check dev FAKE_NODE_DIR="${N}" FAKE_NODE_BIN="${C}/nodebin"
+run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
 equals '14 after exactly one npm ci' "$(npm_cis)" 1
 

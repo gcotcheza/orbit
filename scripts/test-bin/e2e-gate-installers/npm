@@ -1,0 +1,5 @@
+#!/bin/sh
+[ "$1" = ci ] || exit 1
+rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json || exit 1
+[ "${FAKE_MOVE:-}" != npm ] || echo moved >>package-lock.json
+[ "${FAKE_FAIL:-}" != npm ]

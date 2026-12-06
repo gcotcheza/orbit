@@ -1,0 +1,31 @@
+#!/bin/bash
+# check-test.sh's docker, logging its argv: FAKE_* answer the stack guard, fail a call, set the vendor output or make
+# and fail the first `compose run`'s mounts; FAKE_APK is `apk list -I`, and an apk run without --pull never is refused.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+NODE_BIN="${SCRIPT_DIR%/*}/check-node"
+printf '%s\n' "$*" >>"${FAKE_LOG}"
+case "$*" in
+    'compose ps -aq') eval "${FAKE_PS:-:}"; exit $? ;;
+    *project.working_dir*) eval "${FAKE_INSPECT:-:}"; exit $? ;;
+    *'com.docker.compose.project"'*) printf 'orbit-elsewhere\n'; exit 0 ;;
+    'network ls'*) eval "${FAKE_NETWORKS:-:}"; exit $? ;;
+    "network rm ${FAKE_NET_STUCK:-@@}") exit 1 ;;
+esac
+# FAKE_NODE_DIR runs each node step's own script there, the check-node npm and node first on PATH.
+if [ -n "${FAKE_NODE_DIR:-}" ] && [[ "$*" == *' --entrypoint sh '* ]]; then
+    cd "${FAKE_NODE_DIR}" && PATH="${NODE_BIN}:/usr/bin:/bin" sh -c "${!#}"
+    exit $?
+fi
+if [ -n "${FAKE_MOUNTS:-}" ] && [ "$1 $2" = 'compose run' ]; then
+    for arg in "$@"; do
+        case "${arg}" in *:/var/www/html/*) dir=${arg#*:/var/www/html/}; mkdir -p "${dir}"; printf '%s\n' "${dir}" >>"${FAKE_MADE}" ;; esac
+    done
+    [ "${FAKE_MOUNTS}" != fill ] || touch vendor/autoload.php
+    exit 1
+fi
+case "$*" in *' sh -s vendor') cat >>"${FAKE_STDIN}"; printf '%s\n' "${FAKE_VENDOR_OUT-world-writable paths under vendor/: 0 of 2}" ;; esac
+case "$*" in 'run '*' --pull never '*) ;; 'run '*' --entrypoint apk '*) printf 'FAKE DOCKER: a run without --pull never may fetch the image\n' >&2; exit 97 ;; esac
+# shellcheck disable=SC2254
+case "$*" in ${FAKE_FAIL_ON:-@@}) exit "${FAKE_FAIL_RC:-1}" ;; esac
+case "$*" in *' --entrypoint apk '*) [ -z "${FAKE_APK:-}" ] || cat "${FAKE_APK}" ;; esac
+exit 0
