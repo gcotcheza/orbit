@@ -1,0 +1,4 @@
+#!/bin/sh
+printf "%s\n" "$*" >>"${FAKE_NPM_LOG}"
+[ "$1" != ci ] || { rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json; }
+[ "$1" != ci ] || [ -z "${FAKE_NPM_MOVES_LOCK:-}" ] || echo moved >>package-lock.json

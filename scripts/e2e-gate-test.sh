@@ -3,7 +3,7 @@
 # Usage: bash scripts/e2e-gate-test.sh [tree]
 set -uo pipefail
 
-TREE="$(cd "${1:-$(dirname "$0")/..}" && pwd)" || exit 1
+TREE="$(cd -- "${1:-$(dirname -- "$0")/..}" && pwd)" || exit 1
 [ "$(id -u)" -eq 0 ] || { echo 'e2e-gate-test: run as root; the browser gate drops to uid 115 itself' >&2; exit 1; }
 
 fails=0
@@ -12,33 +12,34 @@ fail() { printf 'FAIL %s\n' "$*" >&2; fails=$((fails + 1)); }
 equals() { if [ "$2" = "$3" ]; then pass "$1 is [$3]"; else fail "$1 is [$2], expected [$3]"; fi; }
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)" || exit 1
+# shellcheck source=scripts/lib/gate/test-root.sh
+. "${SCRIPT_DIR}/lib/gate/test-root.sh"
+TR_SUITE=e2e-gate-test
+tr_take_root /srv/worker-scratch /srv/worker-scratch/orbit-e2e-gate-test /srv/worker-scratch/orbit-e2e-gate-test.lock || exit 1
+trap 'tr_drop_root /srv/worker-scratch /srv/worker-scratch/orbit-e2e-gate-test' EXIT
+# The committed fakes, copied to a literal root 755 dir uid 115 can run but not write, as the root guard reads only
+# literal PATH text. decision: host-suites-run-committed-fakes
+(
+    umask 022
+    mkdir -- /srv/worker-scratch/orbit-e2e-gate-test/bin /srv/worker-scratch/orbit-e2e-gate-test/installers || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/e2e-gate/docker" /srv/worker-scratch/orbit-e2e-gate-test/bin/docker || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/e2e-gate/fake-git" /srv/worker-scratch/orbit-e2e-gate-test/bin/fake-git || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/e2e-gate-installers/composer" /srv/worker-scratch/orbit-e2e-gate-test/installers/composer || exit 1
+    cp -- "${SCRIPT_DIR}/test-bin/e2e-gate-installers/npm" /srv/worker-scratch/orbit-e2e-gate-test/installers/npm || exit 1
+) || { echo 'e2e-gate-test: REFUSED: could not copy the fakes into /srv/worker-scratch/orbit-e2e-gate-test' >&2; exit 1; }
+BIN=/srv/worker-scratch/orbit-e2e-gate-test/bin
 # shellcheck source=scripts/lib/gate/lane-work-dir.sh
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-e2e-gate-test)" || exit 1
-trap 'rm -rf "${WORK:?}"' EXIT
+trap 'rm -rf "${WORK:?}"; tr_drop_root /srv/worker-scratch /srv/worker-scratch/orbit-e2e-gate-test' EXIT
 chmod 0711 "${WORK}"
-BIN="${WORK}/bin"
-mkdir -m 0755 "${BIN}"
-FAKE_SHA=0123456789abcdef0123456789abcdef01234567
-
-printf '#!/bin/sh\ncase "$1" in rev-parse) echo %s ;; esac\n' "${FAKE_SHA}" >"${BIN}/fake-git"
-printf '#!/bin/bash\ndocker "$@"\n' >"${BIN}/docker"
-chmod 0755 "${BIN}/fake-git" "${BIN}/docker"
+export FAKE_SHA=0123456789abcdef0123456789abcdef01234567
 
 # Root never writes a path in a tree after handing it to uid 115, which could swap any element for a link.
-as_app() { setpriv --reuid=115 --regid=119 --clear-groups "$@"; }
+as_app() { setpriv --reuid=115 --regid=119 --clear-groups "$@" 9<&-; }
 export -f as_app
 
 # Stub installers for e2e.sh's own install `sh -c`: FAKE_MOVE=<tool> moves its lock mid-install, FAKE_FAIL=<tool> fails it.
-TOOLS="${WORK}/tools"
-mkdir -m 0755 "${TOOLS}"
-printf '%s\n' '#!/bin/sh' 'mkdir -p vendor && : >vendor/autoload.php || exit 1' \
-    '[ "${FAKE_MOVE:-}" != composer ] || echo moved >>composer.lock' '[ "${FAKE_FAIL:-}" != composer ]' >"${TOOLS}/composer"
-printf '%s\n' '#!/bin/sh' '[ "$1" = ci ] || exit 1' \
-    'rm -rf node_modules && mkdir node_modules && : >node_modules/.package-lock.json || exit 1' \
-    '[ "${FAKE_MOVE:-}" != npm ] || echo moved >>package-lock.json' '[ "${FAKE_FAIL:-}" != npm ]' >"${TOOLS}/npm"
-chmod 0755 "${TOOLS}/composer" "${TOOLS}/npm"
-export TOOLS
 
 # Every docker call is logged; an install runs its real `sh -c` as uid 115 on the stubs, composer's may plant a link (FAKE_PLANT); `up` fails.
 docker() {
@@ -56,7 +57,7 @@ docker() {
             fi
             local last
             for last in "$@"; do :; done
-            (cd -- "${root}" && as_app env PATH="${TOOLS}:/usr/bin:/bin" sh -c "${last}") || return ;;
+            (cd -- "${root}" && as_app env PATH=/srv/worker-scratch/orbit-e2e-gate-test/installers:/usr/bin:/bin sh -c "${last}") || return ;;
         *' up -d --wait '*)
             local prev='' a
             for a in "$@"; do
@@ -133,7 +134,7 @@ canary() { # NAME — a root-only folder holding an e2e.sh with every line the t
 canary_intact() { if cmp -s -- "${WORK}/$1.orig" "${WORK}/$1/e2e.sh"; then echo intact; else echo changed; fi; }
 
 run_gate() { # ENV... — the copy's e2e.sh, with the fakes first on PATH
-    env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
+    env PATH=/srv/worker-scratch/orbit-e2e-gate-test/bin:/usr/bin:/bin GATE_LEDGER="${FAKE_DIR}/ledger" \
         ORBIT_GATE_LOG=/dev/null "$@" bash -- "${FAKE_TREE}/scripts/e2e.sh" >"${FAKE_DIR}/out" 2>&1
 }
 
@@ -164,7 +165,7 @@ equals "2 and keeps a compose down that worked quiet" "$(grep -c FAKE-DOWN-ERROR
 
 # --- 3. the gate refuses to run as anyone but root ------------------------------------------
 new_case not-root
-as_app env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
+as_app env PATH=/srv/worker-scratch/orbit-e2e-gate-test/bin:/usr/bin:/bin GATE_LEDGER="${FAKE_DIR}/ledger" \
     ORBIT_GATE_LOG=/dev/null bash -- "${FAKE_TREE}/scripts/e2e.sh" >"${FAKE_DIR}/out" 2>&1
 rc=$?
 equals '3 run as uid 115 the gate exits' "${rc}" '1'
@@ -176,7 +177,7 @@ equals '3 and before the env folder is made' "$([ -e "${ENV_ROOT}" ] && echo mad
 new_case down
 install -d -o 0 -g 0 -m 0755 "${ENV_ROOT}" && install -d -o 0 -g 119 -m 0750 "${ENV_ROOT}/orbit-e2e" \
     && printf 'ORBIT_E2E=1\n' >"${ENV_ROOT}/orbit-e2e/e2e.env"
-env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" \
+env PATH=/srv/worker-scratch/orbit-e2e-gate-test/bin:/usr/bin:/bin GATE_LEDGER="${FAKE_DIR}/ledger" \
     ORBIT_GATE_LOG=/dev/null bash -- "${FAKE_TREE}/scripts/e2e.sh" --down >"${FAKE_DIR}/out" 2>&1
 rc=$?
 equals '4 --down exits 0' "${rc}" '0'
@@ -236,7 +237,7 @@ new_root_case() { # NAME — root_copy, committed
 }
 
 run_args() { # ARGS... — the root tree's e2e.sh with those arguments; rc kept in $rc
-    env PATH="${BIN}:${PATH}" GATE_LEDGER="${FAKE_DIR}/ledger" ORBIT_GATE_LOG=/dev/null \
+    env PATH=/srv/worker-scratch/orbit-e2e-gate-test/bin:/usr/bin:/bin GATE_LEDGER="${FAKE_DIR}/ledger" ORBIT_GATE_LOG=/dev/null \
         bash -- "${FAKE_TREE}/scripts/e2e.sh" "$@" >"${FAKE_DIR}/out" 2>&1
     rc=$?
 }

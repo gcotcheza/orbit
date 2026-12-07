@@ -1,0 +1,4 @@
+#!/bin/sh
+# check-test.sh's tar: FAKE_TAR_EMPTY copies nothing and exits 0; otherwise the real tar.
+[ -z "${FAKE_TAR_EMPTY:-}" ] || exit 0
+exec /usr/bin/tar "$@"

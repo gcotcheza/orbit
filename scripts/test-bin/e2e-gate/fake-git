@@ -1,0 +1,2 @@
+#!/bin/sh
+case "$1" in rev-parse) printf '%s\n' "${FAKE_SHA:?}" ;; esac

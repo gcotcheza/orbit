@@ -1,0 +1,4 @@
+#!/bin/sh
+mkdir -p vendor && : >vendor/autoload.php || exit 1
+[ "${FAKE_MOVE:-}" != composer ] || echo moved >>composer.lock
+[ "${FAKE_FAIL:-}" != composer ]

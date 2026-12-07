@@ -1,0 +1,36 @@
+#!/bin/sh
+# shellcheck disable=SC3058 # ${*#...}: dash, the /bin/sh verify-test has always run this under, supports it
+printf '%s\n' "$*" >> "${FAKE_LOG_DIR}/docker.argv"
+field() { printf '%s' "$2" | tr ';' '\n' | sed -n "s/^$1=//p"; }
+case "$1" in
+    inspect) field "$4" "${FAKE_STARTED:-}"; exit 0 ;;
+    compose) shift ;;
+    *) exit 0 ;;
+esac
+case "$*" in
+    'ps -q '*) printf '%s\n' "${*#ps -q }" ;;
+    'ps web')
+        printf 'NAME         IMAGE   COMMAND  SERVICE  CREATED  STATUS     PORTS\n'
+        printf 'orbit-web-1  nginx   "sh"     web      2 days   Up 2 days  %s\n' \
+            "${FAKE_WEB_PORTS:-127.0.0.1:3085->8080/tcp}" ;;
+    'ps '*)
+        svc=${*#ps }
+        st=$(field "$svc" "${FAKE_STATUS:-}")
+        [ -n "$st" ] || st='Up 2 days (healthy)'
+        printf 'NAME           IMAGE  COMMAND  SERVICE  CREATED  STATUS\n'
+        printf 'orbit-%s-1  img    "sh"     %s       2 days   %s\n' "$svc" "$svc" "$st" ;;
+    *'[ -n '*SEED_USER_PASSWORD*) exit "${FAKE_PASSWORD_RC:-0}" ;;
+    *SEED_USER_PASSWORD*)         printf '%s\n' "${FAKE_SEED_PASSWORD:-hunter2}" ;;
+    *SEED_USER_EMAIL*)            printf '%s\n' "${FAKE_SEED_EMAIL:-owner@example.com}" ;;
+    *horizon:status*) printf '%s\n' "${FAKE_HORIZON:-Horizon is running.}"; exit "${FAKE_HORIZON_RC:-0}" ;;
+    *queue:failed*)   printf '%s\n' "${FAKE_FAILED:-No failed jobs found.}" ;;
+    *mail.log*)
+        if [ "${FAKE_MAIL_RC:-0}" != 0 ]; then
+            echo 'Error response from daemon: container is not running' >&2
+            exit "${FAKE_MAIL_RC}"
+        fi
+        if [ -n "${FAKE_MAIL_FILE:-}" ]; then cat "${FAKE_MAIL_FILE}"; exit 0; fi
+        printf '%s' "${FAKE_MAIL:-__ABSENT__}" ;;
+    *laravel.log*) printf '%s\n' "${FAKE_APP_LOG:-}"; exit "${FAKE_APP_LOG_RC:-0}" ;;
+esac
+exit 0
