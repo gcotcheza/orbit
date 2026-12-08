@@ -144,15 +144,35 @@ equals 'and a slot turns that stop into the 255 that stops run_slots' \
     "$(grep -cE '^    \[ "\$\{rc\}" -eq '"${MUTANT_STOP}"' \] && return 255$' "${MUT}")" 1
 equals 'and the watcher stops a run by its session, never by a kill of its own' \
     "$(grep -cE '^            all_red "\$\{log\}" "\$@" && \{ run_capped_stop "\$\{pid\}"; break; \}$' "${MUT}"):$(grep -c 'kill -- -' "${MUT}")" 1:0
-eval "$(sed -n '/^run_slots() {/,/^}$/p' "${MUT}")"
-equals 'run_slots is read from deploy-mutants.sh' "$(declare -F run_slots)" run_slots
-fake_slot() { printf '%s\n' "$1" >>"$2"; [ "$1" = "$3" ] && return "$4"; return 0; }
-run_slots 1 3 fake_slot "${WORK}/ran" 2 255
-equals 'and run_slots starts no slot after a 255' "$?:$(paste -sd' ' "${WORK}/ran")" '255:1 2'
-run_slots 1 3 fake_slot "${WORK}/ran-odd" 2 7
-equals 'but runs every slot past any other failure, and says one failed' "$?:$(paste -sd' ' "${WORK}/ran-odd")" '1:1 2 3'
-run_slots 2 5 fake_slot "${WORK}/ran-two" 0 0
-equals 'and two at a time still runs each slot once' "$?:$(sort -n "${WORK}/ran-two" | paste -sd' ')" '0:1 2 3 4 5'
+SLOTS_SRC="$(awk '/^run_slots\(\) \{/{ s = 1 } s { print } s && /^}/{ exit }' "${MUT}")"
+equals 'run_slots is read from deploy-mutants.sh as one function and nothing after it' \
+    "$(grep -cE '^[[:alnum:]_]+\(\) \{' <<<"${SLOTS_SRC}"):$(head -n 1 <<<"${SLOTS_SRC}" | cut -d'(' -f1):$(tail -n 1 <<<"${SLOTS_SRC}")" \
+    '1:run_slots:}'
+eval "${SLOTS_SRC}"
+equals 'and defines run_slots' "$(declare -F run_slots)" run_slots
+fake_slot() { # <i> <dir> <"i:rc:delay" ...>: logs "<i> <slots live>", sleeps, returns; others 0 after 0.05s
+    local rc=0 delay=0.05 s
+    local -a specs
+    read -ra specs <<<"$3"
+    for s in "${specs[@]}"; do [ "${s%%:*}" = "$1" ] && { delay=${s##*:}; rc=${s#*:}; rc=${rc%%:*}; }; done
+    : >"$2/live.$1"
+    printf '%s %s\n' "$1" "$(compgen -G "$2/live.*" | wc -l)" >>"$2/ran"
+    sleep "${delay}"
+    rm -f "$2/live.$1"
+    return "${rc}"
+}
+slots() { # <jobs> <count> <spec>: prints <rc>:<slots started, sorted>:<most slots live at once>
+    local d rc
+    d="$(mktemp -d "${WORK}/slots.XXXXXX")"
+    run_slots "$1" "$2" fake_slot "${d}" "$3"
+    rc=$?
+    printf '%s:%s:%s' "${rc}" "$(cut -d' ' -f1 "${d}/ran" | sort -n | paste -sd' ')" "$(cut -d' ' -f2 "${d}/ran" | sort -n | tail -n 1)"
+}
+equals 'and run_slots starts no slot after a 255, one at a time' "$(slots 1 3 '2:255:0')" '255:1 2:1'
+equals 'but runs every slot past any other failure, and says one failed' "$(slots 1 3 '2:7:0')" '1:1 2 3:1'
+equals 'and two at a time runs each slot once, never three at once' "$(slots 2 5 '1:0:0.2')" '0:1 2 3 4 5:2'
+OUT="$(slots 2 4 '1:1:0.2 2:255:0')"
+equals 'and a slow slot failing after a fast 255 neither undoes the stop nor starts another' "${OUT%:*}" '255:1 2'
 
 if [ "${fails}" -ne 0 ]; then
     printf '\nmutant-verdict-test: %s check(s) failed\n' "${fails}" >&2
