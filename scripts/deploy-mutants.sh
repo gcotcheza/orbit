@@ -14,26 +14,47 @@
 # beside this tree, in its lane, never loose in the shared scratch root, and is taken
 # from one sealed copy of scripts/ and of the lib (lib/gate/harness-copy.sh).
 #
-# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; `--slot <n> <dir>` runs it
-# into <dir>/<n>.out and <dir>/<n>.rc, which is how xargs feeds the parent's workers.
+# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; mutant_slot runs it
+# into <dir>/<n>.out and <dir>/<n>.rc, run_slots starts the parent's slots, and `--slot <n> <dir>` runs one slot.
 # docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
 # shellcheck disable=SC2016  # every mutation below is sed source, not shell
 set -uo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}"
+mutant_slot() { # <n> <work dir>
+    [ -e "$2/$1.rc" ] && return 1
+    bash -- "${SELF}" --worker "$1" >"$2/$1.out" 2>&1
+    local rc=$?
+    printf %s "${rc}" >"$2/$1.rc"
+    # A worker's MUTANT_STOP (lib/gate/mutant-verdict.sh) becomes 255, which tells run_slots to start no further slot.
+    [ "${rc}" -eq 3 ] && return 255
+    return 0
+}
+# Runs `<cmd> <i> <args>` for i = 1..<count> in the background, <jobs> at a time, and none after one returns 255.
+# Returns 255 after that stop, else 1 if any slot returned non-zero, else 0.
+run_slots() { # <jobs> <count> <cmd> [args...]
+    local jobs=$1 count=$2 cmd=$3 i=1 running=0 rc worst=0
+    shift 3
+    while :; do
+        while [ "${worst}" -ne 255 ] && [ "${i}" -le "${count}" ] && [ "${running}" -lt "${jobs}" ]; do
+            "${cmd}" "${i}" "$@" &
+            i=$((i + 1)) running=$((running + 1))
+        done
+        [ "${running}" -eq 0 ] && return "${worst}"
+        wait -n
+        rc=$?
+        running=$((running - 1))
+        if [ "${rc}" -eq 255 ]; then worst=255; elif [ "${rc}" -ne 0 ] && [ "${worst}" -eq 0 ]; then worst=1; fi
+    done
+}
 if [ "${1-}" = '--slot' ]; then
     if [ $# -ne 3 ] || [ -z "$2" ] || [ -n "${2//[0-9]/}" ] || [ ! -d "$3" ]; then
         printf 'usage: %s --slot <n> <work dir>\n' "${0##*/}" >&2
         exit 2
     fi
-    [ -e "$3/$2.rc" ] && exit 1
-    bash -- "${SELF}" --worker "$2" >"$3/$2.out" 2>&1
-    rc=$?
-    printf %s "${rc}" >"$3/$2.rc"
-    # A worker's MUTANT_STOP (lib/gate/mutant-verdict.sh) becomes 255, which tells xargs to start no further worker.
-    [ "${rc}" -eq 3 ] && exit 255
-    exit 0
+    mutant_slot "$2" "$3"
+    exit $?
 fi
 # shellcheck source=scripts/lib/gate/deploy-lib.sh
 . "${SCRIPT_DIR}/lib/gate/deploy-lib.sh"
@@ -896,11 +917,10 @@ if ! bash -- "${SCRIPT_DIR}/deploy-lib-test.sh" "${SCRIPT_DIR}/.." >"${WORK}/unm
     exit 1
 fi
 
-# One worker per mutation, ${JOBS} at a time. The verdict is the worker's exit
+# One slot per mutation, ${JOBS} at a time. The verdict is the worker's exit
 # status: a missing one is a worker that died, and counts as a miss.
-for ((i = 1; i <= n; i++)); do printf '%s\n' "${i}"; done \
-    | xargs -P "${JOBS}" -I{} bash -- "${SELF}" --slot {} "${WORK}"
-xargs_rc=$?
+run_slots "${JOBS}" "${n}" mutant_slot "${WORK}"
+slots_rc=$?
 for ((i = 1; i <= n; i++)); do
     if [ "$(cat "${WORK}/${i}.rc" 2>/dev/null)" = "${MUTANT_STOP}" ]; then
         cat "${WORK}/${i}.out"
@@ -908,8 +928,8 @@ for ((i = 1; i <= n; i++)); do
         exit 1
     fi
 done
-if [ "${xargs_rc}" -ne 0 ]; then
-    printf 'deploy-mutants: a worker could not be run (xargs exited %s)\n' "${xargs_rc}" >&2
+if [ "${slots_rc}" -ne 0 ]; then
+    printf 'deploy-mutants: a slot failed outside its verdict file (run_slots returned %s)\n' "${slots_rc}" >&2
     exit 1
 fi
 

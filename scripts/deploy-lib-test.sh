@@ -222,7 +222,7 @@ for name, service in (yaml.safe_load(open(sys.argv[1])) or {}).get("services", {
 ' "${TREE}/docker-compose.yml" "${ALLOWED}" 2>&1)" || OFF_LIST="the compose file could not be read: ${OFF_LIST}"
 equals 'every service key in docker-compose.yml is on root'"'"'s compose allowlist' "${OFF_LIST}" ''
 
-# deploy-mutants.sh feeds xargs through its own --slot; the stand-in lib is a worker that exits 7.
+# deploy-mutants.sh's --slot runs the mutant_slot its run_slots starts; the stand-in lib is a worker that exits 7.
 SLOT="${WORK}/slot"
 mkdir -p "${SLOT}/scripts/lib/gate" "${SLOT}/runs"
 cp "${SCRIPTS}/deploy-mutants.sh" "${SLOT}/scripts/"
@@ -235,9 +235,10 @@ printf 'earlier\n' >"${SLOT}/runs/3.out"
 bash -- "${SLOT}/scripts/deploy-mutants.sh" --slot 3 "${SLOT}/runs"
 equals 'a slot whose <n>.rc already exists is refused' "$?" 1
 equals 'and that refused slot runs no worker' "$(cat "${SLOT}/runs/3.out")" earlier
-equals 'deploy-mutants.sh runs each xargs slot through itself' \
-    "$(grep -cE '\| xargs -P "\$\{JOBS\}" -I\{\} bash -- "\$\{SELF\}" --slot \{\} "\$\{WORK\}"$' "${SCRIPTS}/deploy-mutants.sh")" 1
-equals 'and carries no inline sh program' "$(grep -cE '(^|[^[:alnum:]_])sh -c' "${SCRIPTS}/deploy-mutants.sh")" 0
+equals 'deploy-mutants.sh starts each slot as its own mutant_slot, through run_slots' \
+    "$(grep -cxF 'run_slots "${JOBS}" "${n}" mutant_slot "${WORK}"' "${SCRIPTS}/deploy-mutants.sh")" 1
+equals 'and carries no inline sh program, nor xargs' \
+    "$(grep -cE '(^|[^[:alnum:]_])sh -c' "${SCRIPTS}/deploy-mutants.sh"):$(grep -c xargs "${SCRIPTS}/deploy-mutants.sh")" 0:0
 
 # Card 1320: gate_lane_work_dir puts a work dir beside its tree and refuses the scratch root itself.
 SCRATCH="$(cd -- "${WORK}" && pwd -P)/scratch"

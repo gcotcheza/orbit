@@ -140,13 +140,19 @@ equals 'and times each run from just before its launch' \
     "$(grep -A3 -xF '    started=${SECONDS}' "${MUT}" | tail -n 1)" '    TMPDIR="${dir}/tmp" DEPLOY_MD="${dir}/.claude/commands/deploy.md" \'
 equals 'and reads each run through mutant_verdict, stopping on its stop' \
     "$(grep -cE '^    mutant_verdict "\$\{name\}" "\$\{log\}" "\$\{rc\}" "\$@"$|^        \*\) exit "\$\{MUTANT_STOP\}" ;;$' "${MUT}")" 2
-equals 'and a slot turns that stop into the 255 that stops xargs' \
-    "$(grep -cE '^    \[ "\$\{rc\}" -eq '"${MUTANT_STOP}"' \] && exit 255$' "${MUT}")" 1
+equals 'and a slot turns that stop into the 255 that stops run_slots' \
+    "$(grep -cE '^    \[ "\$\{rc\}" -eq '"${MUTANT_STOP}"' \] && return 255$' "${MUT}")" 1
 equals 'and the watcher stops a run by its session, never by a kill of its own' \
     "$(grep -cE '^            all_red "\$\{log\}" "\$@" && \{ run_capped_stop "\$\{pid\}"; break; \}$' "${MUT}"):$(grep -c 'kill -- -' "${MUT}")" 1:0
-printf '#!/bin/sh\nprintf "%%s\\n" "$1" >>"%s"\n[ "$1" = 2 ] && exit 255\nexit 0\n' "${WORK}/ran" >"${WORK}/slot"
-printf '1\n2\n3\n' | xargs -P 1 -I{} /bin/sh "${WORK}/slot" {} 2>/dev/null
-equals 'and xargs starts no worker after a 255' "$(paste -sd' ' "${WORK}/ran")" '1 2'
+eval "$(sed -n '/^run_slots() {/,/^}$/p' "${MUT}")"
+equals 'run_slots is read from deploy-mutants.sh' "$(declare -F run_slots)" run_slots
+fake_slot() { printf '%s\n' "$1" >>"$2"; [ "$1" = "$3" ] && return "$4"; return 0; }
+run_slots 1 3 fake_slot "${WORK}/ran" 2 255
+equals 'and run_slots starts no slot after a 255' "$?:$(paste -sd' ' "${WORK}/ran")" '255:1 2'
+run_slots 1 3 fake_slot "${WORK}/ran-odd" 2 7
+equals 'but runs every slot past any other failure, and says one failed' "$?:$(paste -sd' ' "${WORK}/ran-odd")" '1:1 2 3'
+run_slots 2 5 fake_slot "${WORK}/ran-two" 0 0
+equals 'and two at a time still runs each slot once' "$?:$(sort -n "${WORK}/ran-two" | paste -sd' ')" '0:1 2 3 4 5'
 
 if [ "${fails}" -ne 0 ]; then
     printf '\nmutant-verdict-test: %s check(s) failed\n' "${fails}" >&2

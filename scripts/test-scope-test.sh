@@ -31,8 +31,9 @@ for docs in design/README.md design/screenshots/x.png README.md; do
 done
 for nonui in docs/API.md docs/GO-LIVE.md docs/DECISIONS.md CLAUDE.md .claude/commands/deploy.md \
     scripts/check.sh scripts/check-test.sh scripts/test-scope-test.sh scripts/deploy.sh scripts/deploy-test.sh \
-    scripts/deploy-lib-test.sh scripts/deploy-mutants.sh scripts/docs-only.sh scripts/verify.sh scripts/verify-test.sh \
-    scripts/worktree.sh scripts/worktree-test.sh scripts/guard-lint.sh scripts/run-capped-test.sh \
+    scripts/deploy-lib-test.sh scripts/deploy-mutants.sh scripts/mutant-verdict-test.sh scripts/docs-only.sh \
+    scripts/verify.sh scripts/verify-test.sh scripts/worktree.sh scripts/worktree-test.sh scripts/guard-lint.sh \
+    scripts/run-capped-test.sh \
     scripts/lib/gate/run-capped.sh scripts/lib/gate/apk-floors.sh scripts/apk-floors-test.sh \
     scripts/stock-image-floors.sh scripts/audit-allowlist.txt scripts/lib/npm-audit-allowlist.mjs \
     scripts/tests/npm-audit-allowlist.sh scripts/hooks/pre-commit scripts/install-hooks.sh; do
@@ -49,5 +50,5 @@ done
 expect ui scripts/check.sh resources/js/app.js
 
 printf '%s cases, %s failed\n' "$ran" "$failed"
-[ "$ran" -eq 53 ] || { printf 'test-scope: ran %s cases, expected 53\n' "$ran" >&2; exit 1; }
+[ "$ran" -eq 54 ] || { printf 'test-scope: ran %s cases, expected 54\n' "$ran" >&2; exit 1; }
 [ "$failed" -eq 0 ]
