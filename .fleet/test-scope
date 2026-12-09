@@ -12,6 +12,7 @@ non-ui scripts/deploy.sh
 non-ui scripts/deploy-test.sh
 non-ui scripts/deploy-lib-test.sh
 non-ui scripts/deploy-mutants.sh
+non-ui scripts/mutant-verdict-test.sh
 non-ui scripts/docs-only.sh
 non-ui scripts/verify.sh
 non-ui scripts/verify-test.sh
