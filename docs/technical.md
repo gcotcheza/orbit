@@ -153,8 +153,8 @@ The gate (`scripts/e2e.sh`) runs only on a tree owned by uid 115, the app's
 own user, and it checks this first: `e2e_refuse_foreign_owner` compares the
 tree's owner with the uid the gate makes its files as, and stops with a message
 naming both when they differ, before docker is asked anything. The script must
-be started as root, and every container it starts runs as that same uid, so
-nothing it writes into the tree is root's. It builds its own image tags, never
+be started as root, and the test runner writes its results into the tree as
+that same uid, so nothing it leaves in the tree is root's. It builds its own image tags, never
 the ones production boots.
 
 ## Quality gate
