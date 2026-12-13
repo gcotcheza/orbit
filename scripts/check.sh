@@ -183,6 +183,10 @@ banner_suite() { # <script> <banner>
     [[ "${out}" == *"$2"* ]] || { printf 'check.sh: %s exited 0 without its banner [%s], so it ran none of its checks\n' "$1" "$2" >&2; gate_fail 1; }
 }
 
+# Overlay's Composer cache: kept across runs, shared by concurrent gates, never deleted by one.
+# decision: the-overlay-gate-keeps-a-composer-cache
+composer_cache=/var/cache/orbit-gate-composer
+
 php_step() {
     if [ "$mode" = dev ]; then
         docker compose exec -T app "$@"
@@ -190,6 +194,8 @@ php_step() {
         docker compose run --rm --no-deps -T \
             -v "$gate/vendor:/var/www/html/vendor" \
             -v "$gate/bootstrap-cache:/var/www/html/bootstrap/cache" \
+            -v "$composer_cache:/composer-cache" \
+            -e COMPOSER_CACHE_DIR=/composer-cache \
             app "$@"
     fi
 }
@@ -253,13 +259,25 @@ if [ "$mode" = overlay ]; then
     gate=$(mktemp -d /var/tmp/orbit-gate.XXXXXXXX)
     mkdir -p "$gate/vendor" "$gate/bootstrap-cache" "$gate/node_modules"
     chown -R 115:119 "$gate"
+    install -d -o 115 -g 119 -m 755 -- "$composer_cache"
     # storage/ is the app's own writable directory, not a build product, so it is
     # handed over rather than overlaid. docs/DECISIONS.md, worktrees-live-outside-the-served-tree
     chown -R -P 115:119 "$here/storage"
     # Unconditionally: compose builds a MISSING image and never a stale one, so
     # without this every step below runs whatever the box holds. docs/DECISIONS.md
     docker compose build --pull app
-    php_step composer install --no-interaction --no-progress
+    # Composer copies an archive into its cache in place, so one gate installs at a time.
+    exec 9>>"$composer_cache.lock"
+    flock -w 900 9 || {
+        printf 'check.sh: another gate held %s.lock for 15 minutes; nothing was tested.\n' "$composer_cache" >&2
+        gate_fail 1
+    }
+    php_step composer install --no-interaction --no-progress || {
+        install_rc=$?
+        printf 'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc %s); nothing was tested.\n' "$install_rc" >&2
+        gate_fail "$install_rc"
+    }
+    exec 9>&-
 fi
 
 step 'No world-writable path under vendor/ (vendor-perms-check.sh)'

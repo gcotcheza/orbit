@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh from a copy of <tree>'s scripts/ in a throwaway root, git and docker faked:
-# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, each refusal's red row, and the test-root lock helper.
+# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts, networks and Composer cache, each refusal's red row, and the test-root lock helper.
 # On the host as root, as the gate's other host suites. docs/DECISIONS.md, deploy-lib-is-not-vendored
 #
 #   bash scripts/check-test.sh <tree>
@@ -62,6 +62,12 @@ new_root() {
     printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$DECISIONS_GIT" "$*" >>%s\nexit "${FAKE_DECISIONS_RC:-0}"\n' "${C}/decisions.log" >"${B}/decisions-check"
     swap /srv/engineering-standards/scripts/decisions-check.sh "${B}/decisions-check" 1 \
         'the canonical decisions-check path is not in check.sh exactly once, so a real one would run'
+    swap /var/cache/orbit-gate-composer "${C}/composer-cache" 1 \
+        "the gate's Composer cache path is not in check.sh exactly once, so an overlay run would make the real one"
+    if grep -qF /var/cache/orbit-gate-composer "${R}/scripts/check.sh"; then
+        printf 'check-test.sh: REFUSED: the real Composer cache path is still in the copy of check.sh\n' >&2
+        exit 1
+    fi
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\nexit "${FAKE_UNZIP_RC:-0}"\n' "${C}/unzip.log" >"${B}/dockerfile-unzip-check"
     swap /srv/engineering-standards/scripts/dockerfile-unzip-check.sh "${B}/dockerfile-unzip-check" 1 \
         'the canonical dockerfile-unzip-check path is not in check.sh exactly once, so a real one would run'
@@ -536,6 +542,41 @@ ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
 run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
 equals '14 after exactly one npm ci' "$(npm_cis)" 1
+
+# --- 16. overlay PHP steps share one Composer cache that outlives the run (card 1897) ----------
+CACHE_ARGS=":/var/www/html/bootstrap/cache -v ${WORK}/cache-pass/composer-cache:/composer-cache -e COMPOSER_CACHE_DIR=/composer-cache app "
+php_runs() { grep -F ':/var/www/html/vendor ' "${C}/docker.log" 2>/dev/null; }
+uncached() { php_runs | grep -cvF -- "${CACHE_ARGS}"; }
+t9_root cache-pass 0 stdout "${OK_REPORT}"
+run_check overlay
+equals '16 a passing overlay run exits 0' "${RC}" 0
+contains '16 its composer install mounts the cache and names it COMPOSER_CACHE_DIR' \
+    "$(php_runs | grep -F 'composer install')" "${CACHE_ARGS}composer install"
+equals '16 and every PHP step in it does the same' "$(uncached)" 0
+[ "$(php_runs | wc -l)" -ge 5 ] && pass '16 over at least five PHP steps' || fail "16 only $(php_runs | wc -l) PHP steps were seen"
+equals '16 the cache is left in place, owned by the app user' "$(stat -c '%u:%g %a' "${C}/composer-cache" 2>/dev/null)" '115:119 755'
+: >"${C}/composer-cache/kept.zip"
+: >"${C}/docker.log"
+flock "${C}/composer-cache.lock" sh -c ': >"$1"; sleep 3' _ "${C}/holding" 9<&- &
+HOLDER=$!
+for _ in $(seq 50); do [ -e "${C}/holding" ] && break; sleep 0.1; done
+run_check overlay
+wait "${HOLDER}"
+equals '16 a second run passes' "${RC}" 0
+[ "${SECONDS_TAKEN}" -ge 2 ] && pass "16 and its install waited for the gate holding the cache lock (${SECONDS_TAKEN}s)" \
+    || fail "16 the install did not wait for the cache lock another gate held (${SECONDS_TAKEN}s)"
+contains '16 and its composer install reuses the same cache path' "$(php_runs | grep -F 'composer install')" "${CACHE_ARGS}composer install"
+[ -e "${C}/composer-cache/kept.zip" ] && pass '16 what the first run cached survives the second' || fail '16 the gate emptied its Composer cache'
+
+t9_root cache-fail 0 stdout "${OK_REPORT}"
+run_check overlay FAKE_FAIL_ON='*composer install*' FAKE_FAIL_RC=7
+equals '16 a composer install that cannot download fails the gate with its rc' "${RC}" 7
+equals '16 and says in one line that nothing was tested' "$(grep -c 'nothing was tested' <<<"${OUT}")" 1
+contains '16 naming the likely cause' "${OUT}" \
+    'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc 7); nothing was tested.'
+equals '16 and records one red row' "$(ledger_rows)" "${ZEROS} ci 7"
+equals '16 and composer install ran once, not in a loop' "$(grep -c 'composer install' "${C}/docker.log")" 1
+absent '16 and no step after it runs' "${OUT}" 'No world-writable path under vendor/'
 
 # --- 15. lib/gate/test-root.sh: one run at a time, a killed run's dir cleared, an open dir refused --
 TRP=/srv/worker-scratch/orbit-check-test/tr-parent
