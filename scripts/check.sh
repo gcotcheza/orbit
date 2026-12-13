@@ -205,6 +205,7 @@ overlay_run() {
 # The one step the cache is mounted on: no script and no plugin runs, so no branch code sees it.
 composer_download() {
     overlay_run -v "$composer_cache:/composer-cache" -e COMPOSER_CACHE_DIR=/composer-cache \
+        -e COMPOSER_VENDOR_DIR=/var/www/html/vendor -e COMPOSER_BIN_DIR=/var/www/html/vendor/bin \
         app composer install --no-interaction --no-progress --no-scripts --no-plugins
 }
 

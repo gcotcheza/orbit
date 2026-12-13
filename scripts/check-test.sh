@@ -548,11 +548,13 @@ php_runs() { grep -F ':/var/www/html/vendor ' "${C}/docker.log" 2>/dev/null; }
 cached() { php_runs | grep -F -e /composer-cache -e COMPOSER_CACHE_DIR; }
 after_overlay() { sed 's#.*:/var/www/html/bootstrap/cache ##'; }
 t9_root cache-pass 0 stdout "${OK_REPORT}"
-DOWNLOAD="-v ${C}/composer-cache:/composer-cache -e COMPOSER_CACHE_DIR=/composer-cache app composer install --no-interaction --no-progress --no-scripts --no-plugins"
+PINNED='-e COMPOSER_VENDOR_DIR=/var/www/html/vendor -e COMPOSER_BIN_DIR=/var/www/html/vendor/bin '
+DOWNLOAD="-v ${C}/composer-cache:/composer-cache -e COMPOSER_CACHE_DIR=/composer-cache ${PINNED}app composer install --no-interaction --no-progress --no-scripts --no-plugins"
 run_check overlay
 equals '16 a passing overlay run exits 0' "${RC}" 0
 equals '16 exactly one PHP step mounts the cache or names COMPOSER_CACHE_DIR' "$(cached | wc -l)" 1
 equals '16 and it is the install that runs no script and no plugin' "$(cached | after_overlay)" "${DOWNLOAD}"
+contains '16 the download pins vendor-dir and bin-dir, so composer.json cannot aim them into the cache' "$(cached)" "${PINNED}app composer install"
 equals '16 which is the first composer install' "$(php_runs | grep -m1 -F 'composer install' | after_overlay)" "${DOWNLOAD}"
 equals '16 then the full install runs once without the cache' \
     "$(php_runs | after_overlay | grep -cx 'app composer install --no-interaction --no-progress')" 1
