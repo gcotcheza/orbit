@@ -177,8 +177,9 @@ for f in check.sh deploy.sh; do
 done
 equals 'scripts/deploy-mutants.sh passes it once per kind' \
     "$(grep -cF -- '--write-map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- 'harness_args=(--checks "${dir}/expects" --map "${CASE_MAP}")' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- '--checks "${expects}" --map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh")" 1:1:1
-equals 'and the line after that run judges it and stops on a red' \
-    "$(grep -A1 -F -- '--checks "${expects}" --map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh" | tail -n +2)" \
+equals 'and that run, whole, is followed by the line that judges it and stops on a red' \
+    "$(grep -A1 -xF -- '    TMPDIR="${WORK}/filtered/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --checks "${expects}" --map "${CASE_MAP}" >"${WORK}/filtered.out" 2>&1' \
+        "${SCRIPT_DIR}/deploy-mutants.sh" | tail -n +2)" \
     '    cf_prove_case_set "$?" "${WORK}/filtered.out" "${expects}" || exit "${MUTANT_STOP}"'
 equals 'and so does an unmutated suite that wrote no case map' "$(grep -cxF 'if [ ! -s "${CASE_MAP}" ]; then' "${SCRIPT_DIR}/deploy-mutants.sh"):$(
     grep -A2 -xF 'if [ ! -s "${CASE_MAP}" ]; then' "${SCRIPT_DIR}/deploy-mutants.sh" | grep -cx '    exit 1')" 1:1
