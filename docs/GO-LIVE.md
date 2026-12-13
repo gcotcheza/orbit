@@ -181,6 +181,50 @@ that block only exists in the host vhost.
 - [ ] **Tab through every screen**, then back to the globe: it must not re-mount
       (that is what the `KeepAlive` is for) and must not have lost its rotation.
 
+### The vhost, later
+
+When a deploy prints `HOST VHOST NEEDED`, the new file comes from root's mirror at
+the merge sha on the `DONE` line, never from `/var/www/orbit`, which the `orbit`
+user can write. The block stops at the first failure: the candidate is tested on
+its own before the swap, and the live file is kept as `.prev`.
+
+```bash
+(
+  SHA='<full merge sha from the DONE line>'
+  V=/etc/nginx/sites-available/flights-ghiecode
+  [ ! -e "$V.new" ] && [ ! -L "$V.new" ] && [ ! -e "$V.prev" ] && [ ! -L "$V.prev" ] || { echo 'REFUSED: a .new or .prev is left from an earlier run; read it, remove it, start again'; exit 1; }
+  nginx -t || { echo 'REFUSED: nginx -t fails before any change'; exit 1; }
+  git --git-dir=/var/lib/fleet/deploy-src/orbit.git show "${SHA:?}:deploy/nginx/flights-ghiecode.conf" >"$V.new" || { rm -f -- "${V:?}.new"; echo 'REFUSED: the mirror read failed'; exit 1; }
+  W=$(mktemp) || { rm -f -- "${V:?}.new"; echo 'REFUSED: mktemp failed'; exit 1; }
+  printf 'events {}\nhttp { include /etc/nginx/mime.types; include /etc/nginx/conf.d/*.conf; include %s; }\n' "$V.new" >"$W" && nginx -t -c "$W"; T=$?; rm -f -- "${W:?}"
+  [ "$T" -eq 0 ] || { echo "REFUSED: the candidate fails nginx -t; $V.new kept"; exit 1; }
+  command cp -p "${V:?}" "$V.prev" || { rm -f -- "${V:?}.prev"; echo "REFUSED: could not keep .prev; $V.new kept"; exit 1; }
+  command mv -f "${V:?}.new" "$V" || { echo 'REFUSED: the swap failed; remove .prev and .new before a re-run'; exit 1; }
+  nginx -t || { echo 'STOP: the new file fails nginx -t, nothing reloaded; run the undo block now'; exit 1; }
+  systemctl reload nginx || { echo 'STOP: the reload failed; run the undo block now'; exit 1; }
+  echo 'VHOST LIVE'
+)
+```
+
+Every `REFUSED:` leaves the live file as it was. A `STOP:` means the new file is
+in place but not served; put the old one back at once with the block below,
+before anything else reloads nginx. The same block is the rollback after a live
+reload:
+
+```bash
+(
+  V=/etc/nginx/sites-available/flights-ghiecode
+  [ -f "$V.prev" ] && [ ! -L "$V.prev" ] || { echo 'REFUSED: no .prev to put back'; exit 1; }
+  command mv -f "${V:?}.prev" "$V" || { echo 'STOP: could not put .prev back; nothing changed, read the error'; exit 1; }
+  nginx -t || { echo 'STOP: the old file is back but fails nginx -t, nothing reloaded; read the error'; exit 1; }
+  systemctl reload nginx || { echo 'STOP: the old file is back but the reload failed; read the error'; exit 1; }
+  echo 'OLD VHOST BACK'
+)
+```
+
+Once the smoke checks above pass on the new file, remove the old one so the next
+run starts clean: `rm -f -- /etc/nginx/sites-available/flights-ghiecode.prev`.
+
 ---
 
 ## (d) DNS — optional, and already working
