@@ -282,10 +282,7 @@ if [ "$mode" = overlay ]; then
     docker compose build --pull app
     # Composer copies an archive into its cache in place, so one gate downloads at a time.
     exec 9>>"$composer_cache.lock"
-    flock -w 900 9 || {
-        printf 'check.sh: could not take %s.lock within 15 minutes; nothing was tested.\n' "$composer_cache" >&2
-        gate_fail 1
-    }
+    flock -w 900 9 || { printf 'check.sh: could not take %s.lock within 15 minutes; nothing was tested.\n' "$composer_cache" >&2; gate_fail 1; }
     composer_download || composer_failed $?
     exec 9>&-
     # vendor/ now matches the lock, so this downloads nothing; it runs the plugins and scripts, cache unmounted.

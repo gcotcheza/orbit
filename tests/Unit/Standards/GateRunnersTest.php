@@ -30,6 +30,7 @@ final class GateRunnersTest extends TestCase
         'the browser gate makes its files as the app user',
         'the browser gate end to end against a fake docker',
         'the mutant harness cap ends what ignores term',
+        'the case filter a mutant runs under',
         'image tags',
         'stock images at their package floors',
         'deploy mutants',
