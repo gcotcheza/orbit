@@ -544,7 +544,7 @@ await_health() {
     say "HEALTH ${watched} healthy ${waited}s after the restart"
 }
 
-# The file nginx reads is /etc/nginx/sites-available/flights.ghiecode.io; no pull
+# The file nginx reads is /etc/nginx/sites-available/flights-ghiecode; no pull
 # touches it, so a moved deploy/nginx is a host step this script announces.
 vhost_notice() {
     local moved
