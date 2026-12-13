@@ -1,7 +1,9 @@
 #!/bin/bash
 # check-test.sh's docker, logging its argv: FAKE_* answer the stack guard, fail a call, set the vendor output or make
 # and fail the first `compose run`'s mounts; FAKE_APK is `apk list -I`, and an apk run without --pull never is refused.
+# FAKE_PROBE logs, beside each call, whether that file existed when the call ran.
 printf '%s\n' "$*" >>"${FAKE_LOG}"
+[ -z "${FAKE_PROBE:-}" ] || { [ -e "${FAKE_PROBE}" ] && echo "present $*" || echo "absent $*"; } >>"${FAKE_PROBE}.log"
 case "$*" in
     'compose ps -aq') eval "${FAKE_PS:-:}"; exit $? ;;
     *project.working_dir*) eval "${FAKE_INSPECT:-:}"; exit $? ;;

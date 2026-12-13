@@ -191,13 +191,26 @@ php_step() {
     if [ "$mode" = dev ]; then
         docker compose exec -T app "$@"
     else
-        docker compose run --rm --no-deps -T \
-            -v "$gate/vendor:/var/www/html/vendor" \
-            -v "$gate/bootstrap-cache:/var/www/html/bootstrap/cache" \
-            -v "$composer_cache:/composer-cache" \
-            -e COMPOSER_CACHE_DIR=/composer-cache \
-            app "$@"
+        overlay_run app "$@"
     fi
+}
+
+overlay_run() {
+    docker compose run --rm --no-deps -T \
+        -v "$gate/vendor:/var/www/html/vendor" \
+        -v "$gate/bootstrap-cache:/var/www/html/bootstrap/cache" \
+        "$@"
+}
+
+# The one step the cache is mounted on: no script and no plugin runs, so no branch code sees it.
+composer_download() {
+    overlay_run -v "$composer_cache:/composer-cache" -e COMPOSER_CACHE_DIR=/composer-cache \
+        app composer install --no-interaction --no-progress --no-scripts --no-plugins
+}
+
+composer_failed() { # <rc>
+    printf 'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc %s); nothing was tested.\n' "$1" >&2
+    gate_fail "$1"
 }
 
 # npm's `.package-lock.json` marks a finished install, not which lock it was; the lock's hash,
@@ -266,18 +279,16 @@ if [ "$mode" = overlay ]; then
     # Unconditionally: compose builds a MISSING image and never a stale one, so
     # without this every step below runs whatever the box holds. docs/DECISIONS.md
     docker compose build --pull app
-    # Composer copies an archive into its cache in place, so one gate installs at a time.
+    # Composer copies an archive into its cache in place, so one gate downloads at a time.
     exec 9>>"$composer_cache.lock"
     flock -w 900 9 || {
-        printf 'check.sh: another gate held %s.lock for 15 minutes; nothing was tested.\n' "$composer_cache" >&2
+        printf 'check.sh: could not take %s.lock within 15 minutes; nothing was tested.\n' "$composer_cache" >&2
         gate_fail 1
     }
-    php_step composer install --no-interaction --no-progress || {
-        install_rc=$?
-        printf 'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc %s); nothing was tested.\n' "$install_rc" >&2
-        gate_fail "$install_rc"
-    }
+    composer_download || composer_failed $?
     exec 9>&-
+    # vendor/ now matches the lock, so this downloads nothing; it runs the plugins and scripts, cache unmounted.
+    php_step composer install --no-interaction --no-progress || composer_failed $?
 fi
 
 step 'No world-writable path under vendor/ (vendor-perms-check.sh)'
