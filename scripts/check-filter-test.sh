@@ -127,6 +127,11 @@ printf '%s\n' 'a check in alpha' >"${W}/set3"; printf '%s\n' 'a check outside an
 printf '%s\n' 'a check in alpha' 'a check in alpha' >"${W}/set5"
 equals 'checks selecting the same cases are one set, and a refused set runs no pristine filtered suite' \
     "$(cf_distinct_cases "${W}/map" "${W}/set1" "${W}/set2" "${W}/set3" "${W}/set4" "${W}/set5")" "${W}/set1"$'\n'"${W}/set3"
+printf '%s\n' 'first line' 'the red line' >"${W}/run.log"
+equals 'a green pristine filtered run passes, silently' "$(cf_prove_case_set 0 "${W}/run.log" "${W}/set1" 2>&1; echo "rc=$?")" 'rc=0'
+equals 'a red one stops, showing the run and naming its checks' "$(cf_prove_case_set 1 "${W}/run.log" "${W}/set1" 2>&1; echo "rc=$?")" \
+    $'first line\nthe red line\ndeploy-mutants: MUTANT_STOP: the unmutated suite is not green filtered to [a check, with more|a check in alpha] (rc 1), so no mutant was run\nrc=1'
+equals 'and so does a run killed by a signal' "$(cf_prove_case_set 143 "${W}/run.log" "${W}/set1" 2>/dev/null; echo "rc=$?")" 'rc=1'
 equals 'a map not written in full is reported' "$( (CF_MODE=map CF_MAP_OUT="${W}/no-dir/map"; cf_ok x 2>/dev/null; cf_finish) )" \
     "the map ${W}/no-dir/map could not be written in full"
 
@@ -172,6 +177,13 @@ for f in check.sh deploy.sh; do
 done
 equals 'scripts/deploy-mutants.sh passes it once per kind' \
     "$(grep -cF -- '--write-map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- 'harness_args=(--checks "${dir}/expects" --map "${CASE_MAP}")' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- '--checks "${expects}" --map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh")" 1:1:1
+equals 'and the line after that run judges it and stops on a red' \
+    "$(grep -A1 -F -- '--checks "${expects}" --map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh" | tail -n +2)" \
+    '    cf_prove_case_set "$?" "${WORK}/filtered.out" "${expects}" || exit "${MUTANT_STOP}"'
+equals 'and so does an unmutated suite that wrote no case map' "$(grep -cxF 'if [ ! -s "${CASE_MAP}" ]; then' "${SCRIPT_DIR}/deploy-mutants.sh"):$(
+    grep -A2 -xF 'if [ ! -s "${CASE_MAP}" ]; then' "${SCRIPT_DIR}/deploy-mutants.sh" | grep -cx '    exit 1')" 1:1
+equals 'and a worker refuses a case map that is missing or empty' \
+    "$(grep -cE '^    if \[ "\$1" = .--worker. \] .* && \[ -s "\$3" \]; then$' "${SCRIPT_DIR}/deploy-mutants.sh")" 1
 
 [ "${fails}" -eq 0 ] || { printf 'check-filter: %s check(s) failed\n' "${fails}" >&2; exit 1; }
 printf 'check-filter: all checks passed\n'

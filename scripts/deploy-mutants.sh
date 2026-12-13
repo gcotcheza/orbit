@@ -944,13 +944,8 @@ case_sets="$(cf_distinct_cases "${CASE_MAP}" "${WORK}"/expects-*)"
 printf 'pristine filtered runs: %s case sets\n' "$(grep -c . <<<"${case_sets}")"
 while IFS= read -r expects; do
     [ -n "${expects}" ] || continue
-    if ! TMPDIR="${WORK}/filtered/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --checks "${expects}" --map "${CASE_MAP}" \
-        >"${WORK}/filtered.out" 2>&1; then
-        tail -20 "${WORK}/filtered.out" >&2
-        printf 'deploy-mutants: MUTANT_STOP: the unmutated suite is not green filtered to [%s], so no mutant was run\n' \
-            "$(paste -sd '|' "${expects}")" >&2
-        exit "${MUTANT_STOP}"
-    fi
+    TMPDIR="${WORK}/filtered/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --checks "${expects}" --map "${CASE_MAP}" >"${WORK}/filtered.out" 2>&1
+    cf_prove_case_set "$?" "${WORK}/filtered.out" "${expects}" || exit "${MUTANT_STOP}"
 done <<<"${case_sets}"
 printf 'deploy-mutants: the unmutated suite is green under each case set\n'
 if ! bash -- "${SCRIPT_DIR}/deploy-lib-test.sh" "${SCRIPT_DIR}/.." >"${WORK}/unmutated-lib.out" 2>&1; then

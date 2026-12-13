@@ -61,6 +61,16 @@ cf_distinct_cases() {
     done
 }
 
+# rc, log, checks file of one pristine filtered run: 0 when green, else shows the run and names its checks.
+# The caller runs the suite by literal text, since root's exec guard refuses a program word built at run time.
+cf_prove_case_set() {
+    [ "$1" = 0 ] && return 0
+    tail -20 "$2" >&2
+    printf 'deploy-mutants: MUTANT_STOP: the unmutated suite is not green filtered to [%s] (rc %s), so no mutant was run\n' \
+        "$(paste -sd '|' "$3")" "$1" >&2
+    return 1
+}
+
 # The suite's own "$@": nothing, --write-map <file>, or --checks <file> --map <file>.
 cf_parse_args() {
     local usage='usage: deploy-test.sh [--write-map <file> | --checks <file> --map <file>]'
