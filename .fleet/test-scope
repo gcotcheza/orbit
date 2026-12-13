@@ -20,6 +20,8 @@ non-ui scripts/worktree.sh
 non-ui scripts/worktree-test.sh
 non-ui scripts/guard-lint.sh
 non-ui scripts/run-capped-test.sh
+non-ui scripts/check-filter-test.sh
+non-ui scripts/lib/gate/check-filter.sh
 non-ui scripts/lib/gate/run-capped.sh
 non-ui scripts/lib/gate/apk-floors.sh
 non-ui scripts/apk-floors-test.sh
