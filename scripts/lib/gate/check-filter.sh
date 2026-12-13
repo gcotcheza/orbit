@@ -1,11 +1,10 @@
 # shellcheck shell=bash
-# Which cases of scripts/deploy-test.sh a mutant's run needs, named only by argv. decision: a-mutant-runs-only-the-cases-it-names
-#   --write-map <file>            the baseline: one "case<TAB>ok line" per check that passed
-#   --checks <file> --map <file>  run only the cases whose ok lines in that map are the checks named
+# Which cases of scripts/deploy-test.sh a mutant runs, by argv only: --write-map <file> maps each passing check to its
+# case, and --checks <file> --map <file> runs only the cases the named checks pass in. decision: a-mutant-runs-only-the-cases-it-names
 CF_MODE=''
 CF_MAP_OUT=''
 CF_MAP_BROKEN=''
-CF_CASE=''
+CF_CASE=-
 CF_CASE_LIST=''
 CF_NAMES=()
 CF_SEEN=()
@@ -40,13 +39,26 @@ cf_cases_for() {
             cf_name_matches "${text}" "${name}" || continue
             found=1
             line=${line%%$'\t'*}
-            [ "${line}" = - ] && continue
+            [ "${line}" != - ] || { cf_refuse "the check [${name}] passes outside any case, so only the whole suite runs it"; return; }
             case $'\n'"${cases}" in *$'\n'"${line}"$'\n'*) ;; *) cases+="${line}"$'\n' ;; esac
         done <"${map}"
         [ -n "${found}" ] || { cf_refuse "the map holds no check named [${name}]; a name must be a whole check name, never a fragment of one"; return; }
     done <"${checks}"
     [ "${n}" -gt 0 ] || { cf_refuse "the checks file ${checks} names nothing, so no case would run"; return; }
     printf '%s' "${cases}"
+}
+
+# map, checks files: prints the first of each set of files whose checks select the same cases; a refused one is skipped.
+cf_distinct_cases() {
+    local map=$1 f key seen=$'\n'
+    shift
+    for f in "$@"; do
+        key="$(cf_cases_for "${f}" "${map}" 2>/dev/null)" || continue
+        key="$(printf '%s' "${key}" | LC_ALL=C sort | paste -sd ' ')"
+        case ${seen} in *$'\n'"${key}"$'\n'*) continue ;; esac
+        seen+="${key}"$'\n'
+        printf '%s\n' "${f}"
+    done
 }
 
 # The suite's own "$@": nothing, --write-map <file>, or --checks <file> --map <file>.
@@ -68,7 +80,7 @@ cf_parse_args() {
     cf_refuse "${usage}"
 }
 
-# case: true when it is to run; it is also the case each later ok line is mapped to.
+# case: true when it is to run; each ok line until cf_case_end is mapped to it.
 cf_case_wanted() {
     CF_CASE=$1
     [ "${CF_MODE}" = filter ] || return 0
@@ -76,9 +88,13 @@ cf_case_wanted() {
     return 1
 }
 
+cf_case_end() {
+    CF_CASE=-
+}
+
 cf_ok() {
     case ${CF_MODE} in
-        map) printf '%s\t%s\n' "${CF_CASE:--}" "${1%%$'\n'*}" >>"${CF_MAP_OUT}" || CF_MAP_BROKEN=1 ;;
+        map) printf '%s\t%s\n' "${CF_CASE}" "${1%%$'\n'*}" >>"${CF_MAP_OUT}" || CF_MAP_BROKEN=1 ;;
         filter) CF_SEEN+=("${1%%$'\n'*}") ;;
     esac
 }
@@ -101,13 +117,20 @@ cf_finish() {
     done
 }
 
-# suite: every case line sits directly under `if cf_case_wanted <it>; then`, and its block closes on `fi # <it>`
-# with no function defined inside it, so a skipped case takes nothing another case needs.
+# suite: each case opens on a `$`-free line under `if cf_case_wanted <it>; then` and closes on `cf_case_end`, `fi # <it>`,
+# with no function inside, so a skipped case takes nothing another case needs and leaves nothing to the next.
 cf_unwrapped_cases() {
     awk '
-        /^(fixture|fm_case|stalled) [a-z0-9-]+/ { if (open != $2 || prev !~ /^if cf_case_wanted /) printf "line %d: case %s is not opened by if cf_case_wanted %s; then\n", NR, $2, $2 }
+        /^(fixture|fm_case|stalled) [a-z0-9-]+/ {
+            if (open != $2 || prev !~ /^if cf_case_wanted /) printf "line %d: case %s is not opened by if cf_case_wanted %s; then\n", NR, $2, $2
+            if (index($0, "$")) printf "line %d: case %s opens on a value another case left: %s\n", NR, $2, $0
+        }
         /^if cf_case_wanted / { name = $3; sub(/;$/, "", name); if (open != "") printf "line %d: case %s opens inside case %s\n", NR, name, open; open = name }
-        /^fi # / { if ($3 != open) printf "line %d: fi # %s closes case [%s]\n", NR, $3, open; open = "" }
+        /^fi # / {
+            if ($3 != open) printf "line %d: fi # %s closes case [%s]\n", NR, $3, open
+            if (prev != "cf_case_end") printf "line %d: case %s closes without cf_case_end\n", NR, $3
+            open = ""
+        }
         /^[a-z_]+\(\) *\{/ { if (open != "") printf "line %d: a function is defined inside case %s\n", NR, open }
         { prev = $0 }
         END { if (open != "") printf "case %s is never closed\n", open }

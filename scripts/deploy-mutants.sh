@@ -16,7 +16,6 @@
 #
 # `--worker <n> <map>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; mutant_slot runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, run_slots starts the parent's slots, and `--slot <n> <dir>` runs one slot.
-# <dir>/case-map is the unmutated deploy-test.sh run's map, so a mutant runs only the cases it names (lib/gate/check-filter.sh).
 # docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
 # shellcheck disable=SC2016  # every mutation below is sed source, not shell
 set -uo pipefail
@@ -74,23 +73,9 @@ deploy_lib_ready || exit 1
 # shellcheck source=scripts/lib/gate/check-filter.sh
 . "${SCRIPT_DIR}/lib/gate/check-filter.sh"
 # A TERM reaches this shell and its harness at once; the harness is stopped first, or its writes refill the dir being removed.
-drop_work() {
-    local tries=0
-    if [ -n "${HARNESS_PID}" ]; then
-        run_capped_stop "${HARNESS_PID}"
-        wait "${HARNESS_PID}" 2>/dev/null
-        # pkill lists the session before it signals it, so a child forked in between survives one pass.
-        while pgrep -s "${HARNESS_PID}" >/dev/null && [ "${tries}" -lt 50 ]; do
-            pkill -KILL -s "${HARNESS_PID}"
-            tries=$((tries + 1))
-            sleep 0.1
-        done
-    fi
-    [ -z "${WORK}" ] || rm -rf -- "${WORK}"
-}
 HARNESS_PID=''
 WORK=''
-trap drop_work EXIT
+trap 'run_capped_drop "${HARNESS_PID}" "${WORK}"' EXIT
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
 PRISTINE="${WORK}/pristine"
 PRISTINE_LIB="${WORK}/pristine-lib"
@@ -118,6 +103,9 @@ JOBS=1
 
 mutant() {
     n=$((n + 1))
+    if [ -z "${ONLY}" ] && [ "$(mutant_harness "$2")" = deploy-test.sh ]; then
+        printf '%s\n' "${@:4}" >"${WORK}/expects-${n}"
+    fi
     [ "${ONLY}" = "${n}" ] || return 0
     ran=$((ran + 1))
     local t0=${SECONDS}
@@ -950,6 +938,21 @@ if [ ! -s "${CASE_MAP}" ]; then
     printf 'deploy-mutants: the unmutated suite wrote no case map, so no mutant was run\n' >&2
     exit 1
 fi
+# A filtered red must be the mutation's: the unmutated suite first runs green under each filter a mutant will use.
+mkdir -p "${WORK}/filtered/tmp"
+case_sets="$(cf_distinct_cases "${CASE_MAP}" "${WORK}"/expects-*)"
+printf 'pristine filtered runs: %s case sets\n' "$(grep -c . <<<"${case_sets}")"
+while IFS= read -r expects; do
+    [ -n "${expects}" ] || continue
+    if ! TMPDIR="${WORK}/filtered/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --checks "${expects}" --map "${CASE_MAP}" \
+        >"${WORK}/filtered.out" 2>&1; then
+        tail -20 "${WORK}/filtered.out" >&2
+        printf 'deploy-mutants: MUTANT_STOP: the unmutated suite is not green filtered to [%s], so no mutant was run\n' \
+            "$(paste -sd '|' "${expects}")" >&2
+        exit "${MUTANT_STOP}"
+    fi
+done <<<"${case_sets}"
+printf 'deploy-mutants: the unmutated suite is green under each case set\n'
 if ! bash -- "${SCRIPT_DIR}/deploy-lib-test.sh" "${SCRIPT_DIR}/.." >"${WORK}/unmutated-lib.out" 2>&1; then
     grep '^FAIL ' "${WORK}/unmutated-lib.out" | cut -c1-200 >&2
     printf 'deploy-mutants: the unmutated deploy-lib-test.sh fails, so no mutant was run\n' >&2

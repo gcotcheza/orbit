@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 # Guards scripts/lib/gate/check-filter.sh on fakes in a temp directory, and that no gate or deploy passes its argv.
-# check.sh runs it as nobody; it needs no root and touches nothing outside its temp directory.
 #
 #   scripts/check-filter-test.sh
 set -uo pipefail
@@ -52,7 +51,6 @@ printf '%s\t%s\n' - 'a check outside any case' alpha 'a check in alpha' alpha 'a
 cases() { printf '%s\n' "$@" >"${W}/checks"; cf_cases_for "${W}/checks" "${W}/map" 2>"${W}/err"; echo "rc=$?"; }
 equals 'a check is run in the case it passed in' "$(cases 'a check in alpha')" $'alpha\nrc=0'
 equals 'a check two cases print runs both, each once' "$(cases 'and it asks gh nothing' 'a check in alpha')" $'alpha\nbeta\nrc=0'
-equals 'a check outside every case names no case' "$(cases 'a check outside any case')" 'rc=0'
 equals 'a name ending on a comma finds that check only' "$(cases 'a check')" $'beta\nrc=0'
 equals 'blank lines in the checks file are not names' "$(cases '' 'a check in alpha' '')" $'alpha\nrc=0'
 
@@ -61,6 +59,9 @@ refused() { # label, expected rc:message start, checks file, map file
     out="$(cf_cases_for "$3" "$4" 2>&1 >/dev/null)"
     equals "$1" "$?:${out:0:$((${#2} - 2))}" "$2"
 }
+printf '%s\n' 'a check in alpha' 'a check outside any case' >"${W}/outside"
+refused 'a check that passes outside every case is refused, so its mutant runs unfiltered' \
+    "2:check-filter: REFUSED: the check [a check outside any case] passes outside any case" "${W}/outside" "${W}/map"
 printf '%s\n' 'a check nobody prints' >"${W}/unknown"
 refused 'a name the map lacks is refused' "2:check-filter: REFUSED: the map holds no check named [a check nobody prints]" "${W}/unknown" "${W}/map"
 printf '%s\n' 'and it asks gh' >"${W}/fragment"
@@ -110,9 +111,22 @@ equals 'an unfiltered run runs every case' "$(wanted '' '' gamma)" 'run gamma'
     cf_case_wanted alpha
     cf_ok $'a check is [two\nlines]'
     cf_failed 'a failure is not mapped'
+    cf_case_end
+    cf_ok 'after the case closed'
 )
 equals 'the map holds one case<TAB>first line per ok, - outside a case' "$(cat "${W}/written")" \
-    $'-\tbefore any case\nalpha\ta check is [two'
+    $'-\tbefore any case\nalpha\ta check is [two\n-\tafter the case closed'
+printf '%s\t%s\n' alpha 'a check in alpha' - 'after the case closed' >"${W}/after-map"
+printf '%s\n' 'after the case closed' >"${W}/after"
+refused 'so a check printed between cases sends its mutant to the whole suite' \
+    "2:check-filter: REFUSED: the check [after the case closed] passes outside any case" "${W}/after" "${W}/after-map"
+
+# --- one pristine filtered run per distinct set of cases -----------------------
+printf '%s\n' 'a check, with more' 'a check in alpha' >"${W}/set1"; printf '%s\n' 'and it asks gh nothing' >"${W}/set2"
+printf '%s\n' 'a check in alpha' >"${W}/set3"; printf '%s\n' 'a check outside any case' >"${W}/set4"
+printf '%s\n' 'a check in alpha' 'a check in alpha' >"${W}/set5"
+equals 'checks selecting the same cases are one set, and a refused set runs no pristine filtered suite' \
+    "$(cf_distinct_cases "${W}/map" "${W}/set1" "${W}/set2" "${W}/set3" "${W}/set4" "${W}/set5")" "${W}/set1"$'\n'"${W}/set3"
 equals 'a map not written in full is reported' "$( (CF_MODE=map CF_MAP_OUT="${W}/no-dir/map"; cf_ok x 2>/dev/null; cf_finish) )" \
     "the map ${W}/no-dir/map could not be written in full"
 
@@ -125,18 +139,26 @@ equals 'and the suite'"'"'s FAIL for it is never read as that check going red' \
     "$(find_red "${W}/unseen.log" 'never printed' && echo red || echo 'not red')" 'not red'
 
 # --- every case of the suite is wrapped so it can be skipped alone --------------
-printf '%s\n' 'pre() { :; }' 'if cf_case_wanted a; then' 'fixture a' 'contains x' 'fi # a' 'TIMED=1' \
-    'if cf_case_wanted b-2; then' 'stalled b-2 argv' 'fi # b-2' >"${W}/good.sh"
+printf '%s\n' 'pre() { :; }' 'if cf_case_wanted a; then' 'fixture a' 'contains x "${OUT}"' 'cf_case_end' 'fi # a' 'TIMED=1' \
+    'if cf_case_wanted b-2; then' 'stalled b-2 argv' 'cf_case_end' 'fi # b-2' >"${W}/good.sh"
 equals 'a suite whose cases are all wrapped passes' "$(cf_unwrapped_cases "${W}/good.sh")" ''
 printf '%s\n' 'fixture a' 'contains x' >"${W}/bare.sh"
 equals 'a case with no wrapper is named' "$(cf_unwrapped_cases "${W}/bare.sh")" 'line 1: case a is not opened by if cf_case_wanted a; then'
-printf '%s\n' 'if cf_case_wanted a; then' 'fm_case b good' 'fi # a' >"${W}/other.sh"
+printf '%s\n' 'if cf_case_wanted a; then' 'fm_case b good' 'cf_case_end' 'fi # a' >"${W}/other.sh"
 equals 'a wrapper naming another case is named' "$(cf_unwrapped_cases "${W}/other.sh")" 'line 2: case b is not opened by if cf_case_wanted b; then'
-printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'fi # b' >"${W}/close.sh"
-equals 'a close naming another case is named' "$(cf_unwrapped_cases "${W}/close.sh")" 'line 3: fi # b closes case [a]'
-printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'helper() {' '}' 'fi # a' >"${W}/fn.sh"
+printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'cf_case_end' 'fi # b' >"${W}/close.sh"
+equals 'a close naming another case is named' "$(cf_unwrapped_cases "${W}/close.sh")" 'line 4: fi # b closes case [a]'
+printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'contains x' 'fi # a' >"${W}/no-end.sh"
+equals 'a case closing without cf_case_end is named' "$(cf_unwrapped_cases "${W}/no-end.sh")" 'line 4: case a closes without cf_case_end'
+printf '%s\n' 'if cf_case_wanted a; then' 'fm_case a "${FM_GOOD}"' 'cf_case_end' 'fi # a' >"${W}/value.sh"
+equals 'a case opening on a value is named' "$(cf_unwrapped_cases "${W}/value.sh")" \
+    'line 2: case a opens on a value another case left: fm_case a "${FM_GOOD}"'
+printf '%s\n' 'if cf_case_wanted a; then' 'fixture a "$(moved)"' 'cf_case_end' 'fi # a' >"${W}/subst.sh"
+equals 'and so is one opening on a substitution' "$(cf_unwrapped_cases "${W}/subst.sh")" \
+    'line 2: case a opens on a value another case left: fixture a "$(moved)"'
+printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'helper() {' '}' 'cf_case_end' 'fi # a' >"${W}/fn.sh"
 equals 'a function defined inside a case is named' "$(cf_unwrapped_cases "${W}/fn.sh")" 'line 3: a function is defined inside case a'
-printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'if cf_case_wanted b; then' 'fixture b' 'fi # b' >"${W}/nest.sh"
+printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' 'if cf_case_wanted b; then' 'fixture b' 'cf_case_end' 'fi # b' >"${W}/nest.sh"
 equals 'a case opened inside another is named' "$(cf_unwrapped_cases "${W}/nest.sh")" 'line 3: case b opens inside case a'
 printf '%s\n' 'if cf_case_wanted a; then' 'fixture a' >"${W}/open.sh"
 equals 'a case never closed is named' "$(cf_unwrapped_cases "${W}/open.sh")" 'case a is never closed'
@@ -149,7 +171,7 @@ for f in check.sh deploy.sh; do
     equals "scripts/${f} never passes the case filter's argv" "$(grep -cE -- '--(checks|map|write-map)( |$|")' "${SCRIPT_DIR}/${f}")" 0
 done
 equals 'scripts/deploy-mutants.sh passes it once per kind' \
-    "$(grep -cF -- '--write-map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- 'harness_args=(--checks "${dir}/expects" --map "${CASE_MAP}")' "${SCRIPT_DIR}/deploy-mutants.sh")" 1:1
+    "$(grep -cF -- '--write-map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- 'harness_args=(--checks "${dir}/expects" --map "${CASE_MAP}")' "${SCRIPT_DIR}/deploy-mutants.sh"):$(grep -cF -- '--checks "${expects}" --map "${CASE_MAP}"' "${SCRIPT_DIR}/deploy-mutants.sh")" 1:1:1
 
 [ "${fails}" -eq 0 ] || { printf 'check-filter: %s check(s) failed\n' "${fails}" >&2; exit 1; }
 printf 'check-filter: all checks passed\n'
