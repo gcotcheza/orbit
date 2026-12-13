@@ -2,7 +2,7 @@
 
 `/var/www/orbit` · https://flights.ghiecode.io · compose project `orbit` · user `orbit` (115:119) · nginx on 127.0.0.1:3085 only
 
-**Merging to `main` does not deploy:** nothing ships until this is run. Reasons: `docs/DECISIONS.md`, the-deploy-runbook-keeps-commands-not-reasons.
+**Merging to `main` does not deploy:** nothing ships until this is run. Reasons: the-deploy-runbook-keeps-commands-not-reasons.
 
 ## Before you run it
 
@@ -18,8 +18,6 @@ fleet-deploy orbit <PR#>
 
 **`scripts/deploy.sh` run any other way refuses**; never work around it. Orbit does not use `--gated-by-hand`. A docs-only merge is the same command.
 
-`scripts/deploy.sh --from-main [--decide-only]` is deploy-on-merge's judge; a person never types it.
-
 ## If it says NOT GATED
 
 It prints this recipe, shas filled in. **Gate in a worktree of the root-owned clone, never in `/var/www/orbit`.**
@@ -32,7 +30,7 @@ heavy-work orbit-gate-pr<N> -- bash scripts/check.sh overlay
 heavy-work orbit-e2e-pr<N> -- bash scripts/e2e.sh
 ```
 
-Gate only that sha, then re-run `fleet-deploy orbit <PR#>`. `docs/DEVELOPMENT.md` lists the paths `scripts/e2e.sh` needs.
+Gate only that sha, then re-run `fleet-deploy orbit <PR#>`.
 
 ## What it prints
 
@@ -44,14 +42,14 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
 | `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
-| `GATED … ci and e2e both green` | owed if no `.fleet/test-scope`, or a path outside its `docs`/`non-ui` lines; `NOT GATED` prints the recipe above and stops |
+| `GATED … ci and e2e both green` | owed if no `.fleet/test-scope`, or a path outside its `docs`/`non-ui` lines; else `NOT GATED` |
 | `PRE-FLIGHT load … available …` | never refuses |
 | `STEP 0 baseline recorded` | bundle hash, start times |
 | `STEP 1 rollback target <sha>` | the sha to go back to |
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
 | `HEALTH … healthy …` | `HEALTH TIMEOUT`: landed, battery **not** run, not a rollback |
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
-| `HOST VHOST NEEDED, NOT RUN …` | by hand, in order: `nginx -t` · copy the file · `nginx -t` · `systemctl reload nginx` only if both said `syntax is ok`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
+| `HOST VHOST NEEDED, NOT RUN …` | by hand, in order: `nginx -t` · `cp -p /etc/nginx/sites-available/flights-ghiecode /etc/nginx/sites-available/flights-ghiecode.prev` · `cp /var/www/orbit/deploy/nginx/flights-ghiecode.conf /etc/nginx/sites-available/flights-ghiecode` · `nginx -t` · `systemctl reload nginx` only if both said `syntax is ok`; if the second fails, reload nothing, `mv` `.prev` back, `nginx -t`. From main: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
@@ -63,7 +61,7 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 **After a `FAILED` at `VERIFY`** the live-tripwire fires. Check in order:
 
 1. The only `orbit` live-tripwire line is `HEAD is <sha>, and no deploy log … names it`; any other line: stop.
-2. `HEAD` = `origin/main` in `/var/www/orbit` (`git-as orbit -C /var/www/orbit rev-parse HEAD origin/main`).
+2. `git-as orbit -C /var/www/orbit rev-parse HEAD origin/main` prints one sha twice.
 3. Re-run the battery: the first block, then, only if it printed nothing, the second. Green → accept once: `vps-health-check.sh --accept-tripwire orbit`; red → roll back.
 
 ```bash
@@ -115,7 +113,7 @@ rm -f "${HDR:?}" "${OUT:?}"
 )
 ```
 
-**Good:** `204`, then `200`. Each write repeats the lift.
+**Good:** `204`, then `200`.
 
 **Pausing a route and restoring it**, one block. Never pause without the restore.
 
