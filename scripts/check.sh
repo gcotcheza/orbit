@@ -183,15 +183,35 @@ banner_suite() { # <script> <banner>
     [[ "${out}" == *"$2"* ]] || { printf 'check.sh: %s exited 0 without its banner [%s], so it ran none of its checks\n' "$1" "$2" >&2; gate_fail 1; }
 }
 
+# Overlay's Composer cache: kept across runs, shared by concurrent gates, never deleted by one.
+# decision: the-overlay-gate-keeps-a-composer-cache
+composer_cache=/var/cache/orbit-gate-composer
+
 php_step() {
     if [ "$mode" = dev ]; then
         docker compose exec -T app "$@"
     else
-        docker compose run --rm --no-deps -T \
-            -v "$gate/vendor:/var/www/html/vendor" \
-            -v "$gate/bootstrap-cache:/var/www/html/bootstrap/cache" \
-            app "$@"
+        overlay_run app "$@"
     fi
+}
+
+overlay_run() {
+    docker compose run --rm --no-deps -T \
+        -v "$gate/vendor:/var/www/html/vendor" \
+        -v "$gate/bootstrap-cache:/var/www/html/bootstrap/cache" \
+        "$@"
+}
+
+# The one step the cache is mounted on: no test, script or plugin runs beside it, which guards accidents, not a hostile branch.
+composer_download() {
+    overlay_run -v "$composer_cache:/composer-cache" -e COMPOSER_CACHE_DIR=/composer-cache \
+        -e COMPOSER_VENDOR_DIR=/var/www/html/vendor -e COMPOSER_BIN_DIR=/var/www/html/vendor/bin \
+        app composer install --no-interaction --no-progress --no-scripts --no-plugins
+}
+
+composer_failed() { # <rc>
+    printf 'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc %s); nothing was tested.\n' "$1" >&2
+    gate_fail "$1"
 }
 
 # npm's `.package-lock.json` marks a finished install, not which lock it was; the lock's hash,
@@ -253,13 +273,20 @@ if [ "$mode" = overlay ]; then
     gate=$(mktemp -d /var/tmp/orbit-gate.XXXXXXXX)
     mkdir -p "$gate/vendor" "$gate/bootstrap-cache" "$gate/node_modules"
     chown -R 115:119 "$gate"
+    install -d -o 115 -g 119 -m 755 -- "$composer_cache"
     # storage/ is the app's own writable directory, not a build product, so it is
     # handed over rather than overlaid. docs/DECISIONS.md, worktrees-live-outside-the-served-tree
     chown -R -P 115:119 "$here/storage"
     # Unconditionally: compose builds a MISSING image and never a stale one, so
     # without this every step below runs whatever the box holds. docs/DECISIONS.md
     docker compose build --pull app
-    php_step composer install --no-interaction --no-progress
+    # Composer copies an archive into its cache in place, so one gate downloads at a time.
+    exec 9>>"$composer_cache.lock"
+    flock -w 900 9 || { printf 'check.sh: could not take %s.lock within 15 minutes; nothing was tested.\n' "$composer_cache" >&2; gate_fail 1; }
+    composer_download || composer_failed $?
+    exec 9>&-
+    # vendor/ now matches the lock, so this downloads nothing; it runs the plugins and scripts, cache unmounted.
+    php_step composer install --no-interaction --no-progress || composer_failed $?
 fi
 
 step 'No world-writable path under vendor/ (vendor-perms-check.sh)'
@@ -351,6 +378,9 @@ bash -- "$here/scripts/e2e-gate-test.sh" "$here"
 
 step 'The mutant harness cap ends what ignores TERM (scripts/run-capped-test.sh)'
 bash -- "$here/scripts/run-capped-test.sh"
+
+step 'The case filter a mutant runs under (scripts/check-filter-test.sh)'
+runuser -u nobody -- bash -- "$here/scripts/check-filter-test.sh"
 
 step 'Image tags (T9)'
 # A host step: the canonical clone is on this box and inside no container.

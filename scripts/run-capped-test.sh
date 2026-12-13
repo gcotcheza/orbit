@@ -87,5 +87,28 @@ if bounded_wait "${pid}" '5 a stall under its own timeout'; then
     fi
 fi
 
+# deploy-mutants.sh's EXIT trap: on TERM the run keeps forking writers into the dir, which must still be gone after.
+printf '%s\n' 'refill() { while :; do ( /bin/sleep 0.3; mkdir -p "$1/refill" ) & /bin/sleep 0.002; done; }' \
+    'trap '"'"'refill "$1" & exit 143'"'"' TERM' 'printf "%s\n" "$$" >"$1/pid"' 'while :; do /bin/sleep 0.1; done' >"${W}/refills.sh"
+left=0
+for round in 1 2 3; do
+    mkdir "${W}/6.${round}"
+    run_capped 60 bash -- "${W}/refills.sh" "${W}/6.${round}" &
+    pid=$!
+    for ((i = 0; i < 50; i++)); do [ -s "${W}/6.${round}/pid" ] && break; sleep 0.1; done
+    run_capped_drop "${pid}" "${W}/6.${round}" 2>>"${W}/6.err"
+    sleep 0.6
+    [ ! -e "${W}/6.${round}" ] || left=$((left + 1))
+    pkill -KILL -s "${pid}" 2>/dev/null
+done
+equals6="${left} of 3 left, log [$(cat "${W}/6.err")]"
+[ "${equals6}" = '0 of 3 left, log []' ] && pass '6 dropping a run that forks writers after TERM leaves no dir behind' \
+    || fail "6 dropping a run that forks writers after TERM: ${equals6}"
+
+out="$( (pgrep() { return 0; }; pkill() { :; }; sleep() { :; }; mkdir "${W}/7"; run_capped_drop 999999 "${W}/7" 2>&1; [ -e "${W}/7" ] && echo left) )"
+[ "${out}" = 'run-capped: session 999999 still had processes after 50 KILL passes' ] \
+    && pass '7 a session that 50 KILL passes do not empty is logged, and the dir still goes' \
+    || fail "7 a session 50 KILL passes do not empty: [${out}]"
+
 [ "${fails}" -eq 0 ] || { printf '%s case(s) failed\n' "${fails}" >&2; exit 1; }
 printf 'run-capped: all cases passed\n'
