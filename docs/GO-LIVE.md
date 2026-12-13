@@ -192,24 +192,29 @@ its own before the swap, and the live file is kept as `.prev`.
 (
   SHA='<full merge sha from the DONE line>'
   V=/etc/nginx/sites-available/flights-ghiecode
-  [ ! -e "$V.new" ] && [ ! -e "$V.prev" ] || { echo 'REFUSED: a .new or .prev is left from an earlier run; read it, remove it, start again'; exit 1; }
+  [ ! -e "$V.new" ] && [ ! -L "$V.new" ] && [ ! -e "$V.prev" ] && [ ! -L "$V.prev" ] || { echo 'REFUSED: a .new or .prev is left from an earlier run; read it, remove it, start again'; exit 1; }
   nginx -t || { echo 'REFUSED: nginx -t fails before any change'; exit 1; }
   git --git-dir=/var/lib/fleet/deploy-src/orbit.git show "${SHA:?}:deploy/nginx/flights-ghiecode.conf" >"$V.new" || { rm -f -- "${V:?}.new"; echo 'REFUSED: the mirror read failed'; exit 1; }
-  W=$(mktemp) || exit 1
+  W=$(mktemp) || { rm -f -- "${V:?}.new"; echo 'REFUSED: mktemp failed'; exit 1; }
   printf 'events {}\nhttp { include /etc/nginx/mime.types; include /etc/nginx/conf.d/*.conf; include %s; }\n' "$V.new" >"$W" && nginx -t -c "$W"; T=$?; rm -f -- "${W:?}"
-  [ "$T" -eq 0 ] || { echo "REFUSED: the candidate fails nginx -t; $V.new kept, live untouched"; exit 1; }
-  cp -p "$V" "$V.prev" && mv "$V.new" "$V" && nginx -t && systemctl reload nginx && echo 'VHOST LIVE'
+  [ "$T" -eq 0 ] || { echo "REFUSED: the candidate fails nginx -t; $V.new kept"; exit 1; }
+  cp -p "$V" "$V.prev" || { rm -f -- "${V:?}.prev"; echo "REFUSED: could not keep .prev; $V.new kept"; exit 1; }
+  mv "$V.new" "$V" || { echo 'REFUSED: the swap failed; remove .prev before a re-run'; exit 1; }
+  nginx -t || { echo 'STOP: the new file fails nginx -t, nothing reloaded; run the undo block now'; exit 1; }
+  systemctl reload nginx || { echo 'STOP: the reload failed; run the undo block now'; exit 1; }
+  echo 'VHOST LIVE'
 )
 ```
 
-Anything but `VHOST LIVE` after the swap means the second `nginx -t` failed and
-nothing was reloaded; put the old file back at once, before anything else
-reloads nginx. The same block is the rollback after a live reload:
+Every `REFUSED:` leaves the live file as it was. A `STOP:` means the new file is
+in place but not served; put the old one back at once with the block below,
+before anything else reloads nginx. The same block is the rollback after a live
+reload:
 
 ```bash
 (
   V=/etc/nginx/sites-available/flights-ghiecode
-  [ -e "$V.prev" ] || { echo 'REFUSED: no .prev to put back'; exit 1; }
+  [ -f "$V.prev" ] && [ ! -L "$V.prev" ] || { echo 'REFUSED: no .prev to put back'; exit 1; }
   mv "${V:?}.prev" "$V" && nginx -t && systemctl reload nginx && echo 'OLD VHOST BACK'
 )
 ```
