@@ -352,6 +352,9 @@ bash -- "$here/scripts/e2e-gate-test.sh" "$here"
 step 'The mutant harness cap ends what ignores TERM (scripts/run-capped-test.sh)'
 bash -- "$here/scripts/run-capped-test.sh"
 
+step 'The case filter a mutant runs under (scripts/check-filter-test.sh)'
+runuser -u nobody -- bash -- "$here/scripts/check-filter-test.sh"
+
 step 'Image tags (T9)'
 # A host step: the canonical clone is on this box and inside no container.
 # docs/DECISIONS.md, the-gate-is-one-script-two-runners

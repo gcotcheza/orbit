@@ -8,6 +8,8 @@
 #                                   the same list against a mutated copy (red proofs);
 #                                   a lib/deploy/ beside that deploy.sh is the lib under test
 #                                   DEPLOY_MD=<file> reads that runbook instead
+#   --write-map <file> | --checks <file> --map <file>
+#                                   scripts/deploy-mutants.sh only: lib/gate/check-filter.sh
 #
 # Every case is laid under the one root /srv/deploy-test/orbit, made fresh by each run and
 # removed after it, and each program root runs there is named by literal text at its call
@@ -25,6 +27,9 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 deploy_lib_ready || exit 1
 # shellcheck source=scripts/lib/gate/deploy-test-guards.sh
 . "${SCRIPT_DIR}/lib/gate/deploy-test-guards.sh"
+# shellcheck source=scripts/lib/gate/check-filter.sh
+. "${SCRIPT_DIR}/lib/gate/check-filter.sh"
+cf_parse_args "$@" || exit 2
 LIB_UNDER_TEST="${SCRIPT_DIR}/lib/deploy"
 [ -d "${LIB_UNDER_TEST}" ] || LIB_UNDER_TEST="${DEPLOY_LIB}"
 # Copy sources only: nothing is run from either.
@@ -35,8 +40,8 @@ E2E_SH="${E2E_SH:-${SCRIPT_DIR}/e2e.sh}"
 PR_NUMBER=90
 
 fails=0
-pass() { printf 'ok   %s\n' "$*"; }
-fail() { printf 'FAIL %s\n' "$*" >&2; fails=$((fails + 1)); }
+pass() { printf 'ok   %s\n' "$*"; cf_ok "$*"; }
+fail() { printf 'FAIL %s\n' "$*" >&2; fails=$((fails + 1)); cf_failed "$*"; }
 refuse() { printf 'deploy-test: REFUSED: %s\n' "$*" >&2; exit 1; }
 
 contains() {
@@ -61,6 +66,8 @@ CASE_DRIFT="$(dt_case_list "${BASH_SOURCE[0]}" "${SCRIPT_DIR}/deploy-test-cases.
 [ -z "${CASE_DRIFT}" ] || { fail "the cases laid here and those scripts/deploy-test-cases.txt lists differ:"$'\n'"${CASE_DRIFT}"; exit 1; }
 SITE_DRIFT="$(dt_call_sites "${BASH_SOURCE[0]}")"
 [ -z "${SITE_DRIFT}" ] || { fail "a run line names another case's directory:"$'\n'"${SITE_DRIFT}"; exit 1; }
+WRAP_DRIFT="$(cf_unwrapped_cases "${BASH_SOURCE[0]}")"
+[ -z "${WRAP_DRIFT}" ] || { fail "a case is not wrapped so it can be skipped alone:"$'\n'"${WRAP_DRIFT}"; exit 1; }
 
 if ! dt_present /srv/deploy-test; then
     mkdir -m 0755 /srv/deploy-test || refuse 'could not make /srv/deploy-test'
@@ -157,6 +164,11 @@ lay_case_files() {
     chmod -R go-w "${CASE}/scripts" "${CASE}/bin"
 }
 
+now_us() { printf '%s' "$((10#${EPOCHREALTIME//[!0-9]/}))"; }
+seconds() { printf '%s.%s' "$(($1 / 1000000))" "$(($1 / 100000 % 10))"; }
+TEMPLATE_US=0
+CASES_START=$(now_us)
+
 # <name> [moved...]: a checkout on L, origin/main on the merge M of the pull
 # request head H. Each `moved` word adds one file to the release.
 # Cases asking for the same `moved` words get the same tree, so it is built once
@@ -169,8 +181,10 @@ fixture() {
     template="/srv/deploy-test/orbit/.template/${key}"
     if [ ! -d "${template}" ]; then
         [ ! -e "${template}.part" ] || { fail "the template ${key} was left half built"; exit 1; }
+        TEMPLATE_START=$(now_us)
         build_fixture "${template}.part" "$@"
         mv "${template}.part" "${template}"
+        TEMPLATE_US=$((TEMPLATE_US + $(now_us) - TEMPLATE_START))
     fi
 
     CASE="/srv/deploy-test/orbit/${name}"
@@ -430,6 +444,7 @@ contains 'a case whose fakes sit where others can write is refused before root r
     "REFUSED: a program seam is unsafe: DEPLOY_GIT_AS runs /tmp/git-as-sandbox, in a dir that is not root's alone"
 
 # The old habit, `cd /var/www/orbit && scripts/deploy.sh`: a copy inside the checkout it deploys.
+if cf_case_wanted inside-root; then
 fixture inside-root
 install -m 0755 "${DEPLOY_SRC}" "${ROOT}/scripts/deploy.sh"
 cp -r "${CASE}/scripts/lib" "${ROOT}/scripts/lib"
@@ -440,8 +455,10 @@ OUT="$(deploy_env
 contains "the checkout's own copy refuses and names fleet-deploy" "${OUT}" \
     "is at or inside ROOT ${ROOT}, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
+fi # inside-root
 
 # Only the case dir is handed to 65534, which cannot reach it through the 0700 run root; everything root runs stays root's.
+if cf_case_wanted app-owned; then
 fixture app-owned
 dt_dir_is_roots /srv/deploy-test/orbit 700 || { fail 'the run root is not root 0700, so no case dir is handed to another uid'; exit 1; }
 /usr/bin/chown 65534 /srv/deploy-test/orbit/app-owned || { fail 'the app-owned case dir could not be handed to 65534'; exit 1; }
@@ -453,7 +470,9 @@ contains 'a copy the app user owns refuses before anything runs' "${OUT}" \
     "REFUSED: /srv/deploy-test/orbit/app-owned is not owned by root, so root does not run it. Deploy with: fleet-deploy <app> <PR#>"
 equals 'and the app-owned copy exits' "${RUN_RC}" 1
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
+fi # app-owned
 
+if cf_case_wanted no-repo; then
 fixture no-repo
 FLEET_REPO=''
 deploy_ready
@@ -463,7 +482,9 @@ OUT="$(deploy_env
 contains 'no FLEET_DEPLOY_REPO is refused, never read off the checkout' "${OUT}" \
     "REFUSED: FLEET_DEPLOY_REPO is unset: root names the repository, never the checkout's origin. Deploy with: fleet-deploy <app> <PR#>"
 equals 'and it asks gh nothing' "$(logged gh.argv)" ''
+fi # no-repo
 
+if cf_case_wanted export-elsewhere; then
 fixture export-elsewhere
 printf '%s\n' "${LIVE_SHA}" >"${CASE}/export-sha"
 deploy_ready
@@ -473,8 +494,10 @@ OUT="$(deploy_env
 contains 'compose files exported at another commit are refused' "${OUT}" \
     "the compose files were exported at ${LIVE_SHA}, not the merge ${MERGE_SHA} this deploy lands."
 equals 'and docker is asked nothing' "$(logged docker.argv)" ''
+fi # export-elsewhere
 
 # --- 0. no lib beside deploy.sh refuses, whatever DEPLOY_LIB the caller set ----
+if cf_case_wanted no-lib; then
 fixture no-lib
 rm -r /srv/deploy-test/orbit/no-lib/scripts/lib/deploy
 deploy_ready
@@ -484,8 +507,10 @@ OUT="$(deploy_env; export DEPLOY_LIB
 contains 'a deploy.sh with no lib beside it refuses and names fleet-deploy' "${OUT}" \
     'REFUSED: run this only as fleet-deploy orbit <PR#>, which lays the deploy lib beside it'
 equals 'and a caller'"'"'s DEPLOY_LIB reaches no fake' "$(logged gh.argv)" ''
+fi # no-lib
 
 # --- 1. the arguments ---------------------------------------------------------
+if cf_case_wanted usage; then
 fixture usage
 deploy_ready
 OUT="$(deploy_env
@@ -503,8 +528,10 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/usage/scripts/deploy.sh 90 91 2>&1)"; deploy_done
 contains 'two pull request numbers deploy neither' "${OUT}" 'usage: fleet-deploy orbit <PR#>'
 equals 'a usage error reaches no fake' "$(logged gh.argv)" ''
+fi # usage
 
 # --- 2. gh says the pull request is not merged --------------------------------
+if cf_case_wanted not-merged; then
 fixture not-merged
 sed -i 's/"MERGED"/"OPEN"/' "${CASE}/gh.json"
 deploy_ready
@@ -513,7 +540,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/not-merged/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'an unmerged PR is refused' "${OUT}" \
     "REFUSED: PR #90 is OPEN, not MERGED. Only a merged pull request deploys."
+fi # not-merged
 
+if cf_case_wanted main-moved; then
 fixture main-moved
 git_at checkout -q -b later "${MERGE_SHA}"
 git_at commit -q --allow-empty -m later
@@ -525,9 +554,11 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/main-moved/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a merge behind the tip is refused' "${OUT}" \
     'REFUSED: main moved since the merge: re-gate.'
+fi # main-moved
 
 # An ordinary merge commit has a tree of its own, and that tree is what deploys, so
 # it is the commit the ledger must hold; the branch head's greens say nothing about it.
+if cf_case_wanted trees-differ-ungated; then
 fixture trees-differ-ungated trees-differ
 deploy_ready
 OUT="$(deploy_env
@@ -545,7 +576,9 @@ absent 'never the branch head, gating which would change nothing' "${OUT}" \
     "worktree add /srv/worker-scratch/orbit-gate-pr90/repo ${HEAD_SHA}"
 equals 'an ungated merge builds nothing' "$(logged heavy.argv)" ''
 absent 'and an ungated merge never says DONE' "${OUT}" 'DONE #90'
+fi # trees-differ-ungated
 
+if cf_case_wanted trees-differ-gated; then
 fixture trees-differ-gated trees-differ
 printf '%s ci 2026-09-19T07:00:00Z 0 -\n%s e2e 2026-09-19T07:30:00Z 0 -\n' \
     "${MERGE_SHA}" "${MERGE_SHA}" >"${LEDGER}"
@@ -559,8 +592,10 @@ contains 'and the ledger read is the merge commit, not the branch head' "${OUT}"
 contains 'and DONE says the merge was the commit that was gated' "${OUT}" \
     "gated ledger merge ${MERGE_SHA:0:7}"
 absent 'and a gated merge is never sent to the recipe' "${OUT}" 'worktree add'
+fi # trees-differ-gated
 
 # --- 3. the ledger ------------------------------------------------------------
+if cf_case_wanted no-ledger; then
 fixture no-ledger
 rm -f "${LEDGER}"
 deploy_ready
@@ -568,7 +603,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/no-ledger/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/no-ledger/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a missing ledger is refused' "${OUT}" 'REFUSED: no gate ledger at'
+fi # no-ledger
 
+if cf_case_wanted head-absent; then
 fixture head-absent
 : >"${LEDGER}"
 deploy_ready
@@ -583,7 +620,9 @@ contains 'which gates outside the served checkout, and says why' "${OUT}" \
 contains 'and names both gates' "${OUT}" 'bash scripts/check.sh overlay'
 contains 'including the browser one' "${OUT}" 'bash scripts/e2e.sh'
 equals 'an ungated head builds nothing' "$(logged heavy.argv)" ''
+fi # head-absent
 
+if cf_case_wanted ci-only; then
 fixture ci-only
 printf '%s ci 2026-09-19T06:00:00Z 0 -\n' "${HEAD_SHA}" >"${LEDGER}"
 deploy_ready
@@ -591,7 +630,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/ci-only/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/ci-only/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'ci without e2e is refused' "${OUT}" 'the ledger holds no green e2e for'
+fi # ci-only
 
+if cf_case_wanted by-hand; then
 fixture by-hand
 : >"${LEDGER}"
 deploy_ready
@@ -603,8 +644,10 @@ contains '--gated-by-hand says so out loud' "${OUT}" \
 contains 'and prints the verdict it overrides' "${OUT}" "GATE NOT GREEN head ${HEAD_SHA:0:7}: ci absent, e2e absent"
 contains 'and DONE records that verdict' "${OUT}" "gated by hand over [NOT GREEN head ${HEAD_SHA:0:7}: ci absent, e2e absent, e2e github: off (no config)]"
 absent 'and the recipe is not printed at it' "${OUT}" 'worktree add'
+fi # by-hand
 
 # --- 4. a dirty checkout ------------------------------------------------------
+if cf_case_wanted dirty-tree; then
 fixture dirty-tree
 printf 'uncommitted\n' >>"${ROOT}/app/base.txt"
 deploy_ready
@@ -614,7 +657,9 @@ OUT="$(deploy_env
 contains 'a dirty checkout is refused' "${OUT}" \
     'REFUSED: the checkout is dirty; a deploy never fast-forwards over uncommitted work.'
 equals 'heavy-work argv after the dirty refusal' "$(logged heavy.argv)" ''
+fi # dirty-tree
 
+if cf_case_wanted dirty-docs-only; then
 fixture dirty-docs-only
 CLASSIFY_RC=0
 printf 'uncommitted\n' >>"${ROOT}/app/base.txt"
@@ -626,8 +671,10 @@ contains 'a dirty docs-only merge is refused before it lands' "${OUT}" \
     'REFUSED: the checkout is dirty; a deploy never fast-forwards over uncommitted work.'
 absent 'and a docs-only landing never fast-forwards over the dirt' "${OUT}" 'LANDED docs-only'
 equals 'and the checkout is where it was' "$(git_at rev-parse HEAD)" "${LIVE_SHA}"
+fi # dirty-docs-only
 
 # --- 5. the classifier decides ------------------------------------------------
+if cf_case_wanted docs-only; then
 fixture docs-only
 CLASSIFY_RC=0
 deploy_ready
@@ -642,7 +689,9 @@ equals 'a landing runs no heavy-work job' "$(logged heavy.argv)" ''
 equals 'a landing runs no baseline and no verification' "$(logged verify.argv)" ''
 equals 'a landing asks docker for nothing but the stack it left alone' "$(logged compose.argv)" 'ps'
 equals 'a landing moves the checkout' "$(git_at rev-parse HEAD)" "${MERGE_SHA}"
+fi # docs-only
 
+if cf_case_wanted docs-only-dead-site; then
 fixture docs-only-dead-site
 CLASSIFY_RC=0
 CURL_CODE=502
@@ -652,7 +701,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/docs-only-dead-site/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a landing onto a site that stopped answering is a failure' "${OUT}" 'LANDING FAILED: /up answered 502'
 absent 'and it never says DONE' "${OUT}" 'DONE #90'
+fi # docs-only-dead-site
 
+if cf_case_wanted docs-only-root-owned; then
 fixture docs-only-root-owned
 CLASSIFY_RC=0
 ROOT_OWNED=1
@@ -662,9 +713,11 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/docs-only-root-owned/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a landing onto a root-owned tree is not a clean landing' "${OUT}" 'NOT LANDED CLEANLY: 1 path(s)'
 absent 'and the repair is the reader"s, not a blanket chown' "$(logged chown.argv)" '-R'
+fi # docs-only-root-owned
 
 # fleet-deploy exports scripts/ outside the checkout; the real classifier must still read it.
 REAL_CLASSIFIER="${SCRIPT_DIR}/docs-only.sh"
+if cf_case_wanted real-classifier-docs; then
 fixture real-classifier-docs docs
 cp "${REAL_CLASSIFIER}" "${CASE}/scripts/docs-only.sh"
 deploy_ready
@@ -673,7 +726,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/real-classifier-docs/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'the real classifier run from the export lands a docs-only merge' "${OUT}" "LANDED docs-only ${MERGE_SHA:0:7}"
 contains 'and it read the checkout, not the export' "$(cat "$(log_file)")" 'DOCS-ONLY: 1 file(s)'
+fi # real-classifier-docs
 
+if cf_case_wanted real-classifier-code; then
 fixture real-classifier-code
 cp "${REAL_CLASSIFIER}" "${CASE}/scripts/docs-only.sh"
 deploy_ready
@@ -682,7 +737,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/real-classifier-code/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'the real classifier run from the export sends a code merge down the full path' "${OUT}" 'CLASSIFIED code: the full deploy path'
 contains 'and names the code it found' "$(cat "$(log_file)")" 'CODE: app/feature.txt'
+fi # real-classifier-code
 
+if cf_case_wanted real-classifier-seam; then
 fixture real-classifier-seam
 cp "${REAL_CLASSIFIER}" "${CASE}/scripts/docs-only.sh"
 deploy_ready
@@ -694,7 +751,9 @@ OUT="$(cd "${ROOT}" && export DOCS_ONLY_GIT && \
 equals 'a seam naming another tree than the caller stands in exits' "$?" 3
 contains 'and the classifier refuses it' "${OUT}" "DOCS_ONLY_GIT points at ${CASE}/origin.git but this script runs in ${ROOT}."
 unset DOCS_ONLY_GIT
+fi # real-classifier-seam
 
+if cf_case_wanted nothing-to-land; then
 fixture nothing-to-land
 CLASSIFY_RC=2
 deploy_ready
@@ -702,7 +761,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/nothing-to-land/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/nothing-to-land/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'rc 2 says nothing to land' "${OUT}" 'STOP: NOTHING TO LAND — the merge changes nothing here.'
+fi # nothing-to-land
 
+if cf_case_wanted classifier-refused; then
 fixture classifier-refused
 CLASSIFY_RC=3
 deploy_ready
@@ -710,7 +771,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/classifier-refused/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/classifier-refused/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'rc 3 stops the deploy' "${OUT}" 'STOP: the classifier refused.'
+fi # classifier-refused
 
+if cf_case_wanted classifier-misused; then
 fixture classifier-misused
 CLASSIFY_RC=64
 deploy_ready
@@ -718,7 +781,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/classifier-misused/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/classifier-misused/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'rc 64 stops the deploy' "${OUT}" 'STOP: the classifier was called wrong; nothing was classified.'
+fi # classifier-misused
 
+if cf_case_wanted classifier-broke; then
 fixture classifier-broke
 CLASSIFY_RC=9
 deploy_ready
@@ -726,8 +791,10 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/classifier-broke/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/classifier-broke/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'any other rc is git failing, never a landing' "${OUT}" 'STOP: git itself failed (rc=9)'
+fi # classifier-broke
 
 # --- 6. the ordinary deploy ---------------------------------------------------
+if cf_case_wanted deploy; then
 fixture deploy
 deploy_ready
 OUT="$(deploy_env
@@ -783,8 +850,10 @@ equals 'and the baseline comes before the verification' \
     "$(logged verify.argv | tr '\n' '|')" '--before|--backend-only|'
 equals 'and each call names the checkout being deployed, not the battery default' \
     "$(logged verify.env | sort -u)" "ORBIT_DIR=${ROOT}"
+fi # deploy
 
 # --- 6b. the docker fake refuses an exec naming no service, as compose does -----
+if cf_case_wanted docker-service; then
 fixture docker-service
 deploy_ready
 OUT="$(deploy_env
@@ -798,8 +867,10 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/docker-service/bin/docker compose --project-directory "${ROOT}" -p orbit exec -T app true 2>&1)"; deploy_done
 equals 'the docker fake lets an exec naming app through' "${RUN_RC}" 0
 absent 'and refuses nothing there' "${OUT}" 'no such service'
+fi # docker-service
 
 # --- 7. each moved file turns its own step on --------------------------------
+if cf_case_wanted moved-composer; then
 fixture moved-composer composer
 deploy_ready
 OUT="$(deploy_env
@@ -812,7 +883,9 @@ contains 'and the permission repair follows it' "$(logged compose.argv)" 'exec -
 equals 'composer runs before migrate when the lockfile moved' \
     "$(logged compose.argv | grep -E 'composer install|artisan migrate' | tr '\n' '|')" \
     'exec -T app composer install --no-dev --optimize-autoloader --no-interaction|exec -T app php artisan migrate --force|'
+fi # moved-composer
 
+if cf_case_wanted moved-docker; then
 fixture moved-docker docker
 deploy_ready
 OUT="$(deploy_env
@@ -822,7 +895,9 @@ contains "docker moving recreates rather than restarts" "${OUT}" 'conditional st
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
 contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+fi # moved-docker
 
+if cf_case_wanted moved-compose; then
 fixture moved-compose compose
 deploy_ready
 OUT="$(deploy_env
@@ -832,7 +907,9 @@ contains "compose moving recreates rather than restarts" "${OUT}" 'conditional s
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
 contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+fi # moved-compose
 
+if cf_case_wanted moved-webimage; then
 fixture moved-webimage webimage
 deploy_ready
 OUT="$(deploy_env
@@ -842,7 +919,9 @@ contains "webimage moving recreates rather than restarts" "${OUT}" 'conditional 
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
 contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+fi # moved-webimage
 
+if cf_case_wanted moved-docker-order; then
 fixture moved-docker-order docker
 deploy_ready
 OUT="$(deploy_env
@@ -856,7 +935,9 @@ contains 'and web is recreated after them, because nginx resolves app once at st
 equals 'the images are built before anything is recreated' \
     "$(logged compose.argv | grep -E '^(build|up -d)' | tr '\n' '|')" \
     'build --pull=false app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
+fi # moved-docker-order
 
+if cf_case_wanted moved-frontend; then
 fixture moved-frontend frontend
 deploy_ready
 OUT="$(deploy_env
@@ -869,7 +950,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-frontend
 
+if cf_case_wanted moved-npm; then
 fixture moved-npm npm
 deploy_ready
 OUT="$(deploy_env
@@ -882,7 +965,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-npm
 
+if cf_case_wanted moved-vite; then
 fixture moved-vite vite
 deploy_ready
 OUT="$(deploy_env
@@ -895,7 +980,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-vite
 
+if cf_case_wanted moved-publicasset; then
 fixture moved-publicasset publicasset
 deploy_ready
 OUT="$(deploy_env
@@ -908,7 +995,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-publicasset
 
+if cf_case_wanted moved-pkgjson; then
 fixture moved-pkgjson pkgjson
 deploy_ready
 OUT="$(deploy_env
@@ -921,7 +1010,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-pkgjson
 
+if cf_case_wanted moved-npmrc; then
 fixture moved-npmrc npmrc
 deploy_ready
 OUT="$(deploy_env
@@ -934,7 +1025,9 @@ equals 'and build:retain follows the build and precedes the restart' \
     '--profile build run --rm assets|exec -T app php artisan build:retain|restart app horizon scheduler web|'
 contains 'so the verification expects the bundle to have moved' "${OUT}" 'VERIFY full'
 absent 'and never passes --backend-only' "$(logged verify.argv)" '--backend-only'
+fi # moved-npmrc
 
+if cf_case_wanted moved-publicbuild; then
 fixture moved-publicbuild publicbuild
 deploy_ready
 OUT="$(deploy_env
@@ -944,7 +1037,9 @@ contains 'a write under the ignored public/build is not a change at all' "${OUT}
 absent 'no asset build' "$(logged compose.argv)" 'assets'
 absent 'and no retain, which would snapshot the build already on disk' "$(logged compose.argv)" 'build:retain'
 contains 'so an unchanged bundle is what the verification expects' "${OUT}" 'VERIFY --backend-only'
+fi # moved-publicbuild
 
+if cf_case_wanted moved-nothing; then
 fixture moved-nothing
 deploy_ready
 OUT="$(deploy_env
@@ -959,9 +1054,11 @@ contains 'the restart still happens, because the code moved' "$(logged compose.a
     'restart app horizon scheduler web'
 equals 'a deploy that builds no image pulls no base' "$(logged docker.argv | grep '^pull ')" ''
 contains 'and says why' "${OUT}" 'BASES not pulled: STEP 4.5 builds no image in this deploy'
+fi # moved-nothing
 
 # --- the bases a rebuild uses are pulled before STEP 1, logged, and never needed after it ---
 pulls() { logged docker.argv | grep '^pull '; }
+if cf_case_wanted base-pull; then
 fixture base-pull docker
 deploy_ready
 OUT="$(deploy_env
@@ -971,7 +1068,9 @@ equals 'a rebuild pulls every base its Dockerfiles name' "$(pulls)" $'pull nginx
 equals 'and pulls them before STEP 1 moves the tree' \
     "$(printf '%s\n' "${OUT}" | grep -E '^(BASE|STEP 1 rollback) ' | cut -d' ' -f1-2 | tr '\n' '|')" 'BASE nginx|BASE php|STEP 1|'
 contains 'each base digest is logged on its BASE line' "${OUT}" 'BASE php php@sha256:digest-of-php'
+fi # base-pull
 
+if cf_case_wanted base-pull-fails; then
 fixture base-pull-fails docker
 PULL_FAIL=1
 deploy_ready
@@ -982,7 +1081,9 @@ contains 'a failed base pull is refused' "${OUT}" 'REFUSED: pulling the base ngi
 equals 'a failed base pull exits as a refusal' "${RUN_RC}" 1
 equals 'a failed base pull: the checkout did not move' "$(git_at rev-parse HEAD)" "${LIVE_SHA}"
 equals 'a failed base pull: STEP 1 never ran' "$(logged heavy.argv)" ''
+fi # base-pull-fails
 
+if cf_case_wanted base-arg; then
 fixture base-arg docker
 printf 'ARG BASE\nFROM $BASE\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
 deploy_ready
@@ -991,7 +1092,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/base-arg/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a base named by a build argument is refused' "${OUT}" 'REFUSED: the base $BASE names a build argument'
 equals 'a base named by a build argument: STEP 1 never ran' "$(logged heavy.argv)" ''
+fi # base-arg
 
+if cf_case_wanted base-no-digest; then
 fixture base-no-digest docker
 printf 'FROM nodigest:1\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
 deploy_ready
@@ -999,7 +1102,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-no-digest/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-no-digest/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a pulled base with no digest is refused' "${OUT}" 'REFUSED: the base nodigest:1 was pulled but docker names no digest'
+fi # base-no-digest
 
+if cf_case_wanted base-stages; then
 fixture base-stages docker
 printf 'FROM --platform=linux/amd64 php:1 AS build\nFROM build\nFROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
 deploy_ready
@@ -1007,7 +1112,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-stages/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-stages/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
+fi # base-stages
 
+if cf_case_wanted base-refs; then
 fixture base-refs docker
 # shellcheck disable=SC1003  # the backslash ending a fixture line is the continuation under test
 printf '%s\n' 'FROM php:1 AS build' 'FROM php:1' 'COPY --from=composer:2 /a /b' 'COPY --from=build /c /d' 'COPY --from=0 /e /f' \
@@ -1022,7 +1129,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/base-refs/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 equals 'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not' "$(pulls)" \
     $'pull composer:2\npull example/copied:1\npull example/mounted:1\npull nginx\npull node:22\npull php:1'
+fi # base-refs
 
+if cf_case_wanted base-none; then
 fixture base-none docker
 printf 'FROM scratch\n' >"${CASE}/buildcheck/docker/app/Dockerfile"
 deploy_ready
@@ -1031,7 +1140,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/base-none/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a Dockerfile naming no base is refused' "${OUT}" 'buildcheck/docker/app/Dockerfile names no base, so nothing moved'
 equals 'a Dockerfile naming no base: STEP 1 never ran' "$(logged heavy.argv)" ''
+fi # base-none
 
+if cf_case_wanted base-pull-hangs; then
 fixture base-pull-hangs docker
 PULL_TIMEOUT=1
 PULL_HANG=1
@@ -1041,7 +1152,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/base-pull-hangs/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a hung base pull is refused' "${OUT}" 'REFUSED: pulling the base'
 equals 'a hung base pull: STEP 1 never ran' "$(logged heavy.argv)" ''
+fi # base-pull-hangs
 
+if cf_case_wanted base-no-export; then
 fixture base-no-export docker
 rm -rf /srv/deploy-test/orbit/base-no-export/buildcheck/docker
 deploy_ready
@@ -1049,7 +1162,9 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-no-export/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-no-export/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'an export with no Dockerfile is refused' "${OUT}" 'holds no docker/*/Dockerfile, so no base could be named'
+fi # base-no-export
 
+if cf_case_wanted base-diff-fails; then
 fixture base-diff-fails docker
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" FAIL_ON='diff --name-only'
 deploy_ready
@@ -1058,7 +1173,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/base-diff-fails/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'an unreadable image diff is refused' "${OUT}" 'so no base was pulled and nothing moved'
 equals 'an unreadable image diff pulls nothing' "$(pulls)" ''
+fi # base-diff-fails
 
+if cf_case_wanted base-by-hand; then
 fixture base-by-hand docker
 : >"${LEDGER}"
 deploy_ready
@@ -1069,7 +1186,9 @@ equals 'a --gated-by-hand rescue pulls no base' "$(pulls)" ''
 contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
 contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
+fi # base-by-hand
 
+if cf_case_wanted moved-nginx; then
 fixture moved-nginx nginx
 deploy_ready
 OUT="$(deploy_env
@@ -1081,8 +1200,10 @@ contains 'and names the two commands a person runs' "${OUT}" 'nginx -t, then sys
 contains 'and DONE carries it, because one line mid-run is missable' "${OUT}" \
     'root-owned 0 verify backend-only vhost-needed'
 absent 'and the script never touches the host file itself' "$(logged compose.argv)" 'nginx'
+fi # moved-nginx
 
 # --- 8. the root-owned count --------------------------------------------------
+if cf_case_wanted root-owned-before; then
 fixture root-owned-before
 ROOT_OWNED=1
 deploy_ready
@@ -1091,7 +1212,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/root-owned-before/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a root-owned path before anything is built stops the job' "${OUT}" 'STEPS 1-10 FAILED'
 absent 'and nothing is built on it' "$(logged compose.argv)" 'migrate'
+fi # root-owned-before
 
+if cf_case_wanted root-owned-during; then
 fixture root-owned-during
 ROOT_OWNED=2
 ROOT_OWNED_FROM=2
@@ -1103,8 +1226,10 @@ contains 'root-owned paths that appear during the deploy are repaired narrowly' 
     "-P ${ROOT} -user root -not -path ${ROOT}/.claude/* -exec chown -h orbit:orbit {} +"
 absent 'never with a blanket chown over the tree' "$(logged chown.argv)" "-R orbit:orbit ${ROOT}"
 contains 'and the deploy finishes once the count is 0' "${OUT}" 'root-owned 0 verify'
+fi # root-owned-during
 
 # --- 8b. a run that died after the fast-forward -------------------------------
+if cf_case_wanted half-finished; then
 fixture half-finished
 git_at merge -q --ff-only "${MERGE_SHA}"
 CLASSIFY_RC=2
@@ -1120,7 +1245,9 @@ contains 'and the steps left, in order' "${OUT}" 'horizon:terminate IN the horiz
 contains 'and the rollback' "${OUT}" 'roll back with the block in .claude/commands/deploy.md'
 equals 'and it builds nothing' "$(logged heavy.argv)" ''
 absent 'and it never says DONE' "${OUT}" 'DONE #90'
+fi # half-finished
 
+if cf_case_wanted already-deployed; then
 fixture already-deployed
 git_at merge -q --ff-only "${MERGE_SHA}"
 printf 'DONE #90 live %s was 1234567 gated ledger root-owned 0 verify full log x\n' \
@@ -1133,7 +1260,9 @@ OUT="$(deploy_env
 contains 'a full merge sha an earlier log says DONE for is nothing to land' "${OUT}" 'is already deployed'
 absent 'and that is not a refusal' "${OUT}" 'REFUSED'
 equals 'and it builds nothing' "$(logged heavy.argv)" ''
+fi # already-deployed
 
+if cf_case_wanted already-deployed-short; then
 fixture already-deployed-short
 git_at merge -q --ff-only "${MERGE_SHA}"
 printf 'DONE #90 live %s was 1234567 gated ledger root-owned 0 verify full log x\n' \
@@ -1145,7 +1274,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/already-deployed-short/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a sha an earlier log says DONE for is nothing to land' "${OUT}" 'is already deployed'
 absent 'and a short-sha log from before 2026-10-03 is not a refusal' "${OUT}" 'REFUSED'
+fi # already-deployed-short
 
+if cf_case_wanted head-absent-from-checkout; then
 fixture head-absent-from-checkout
 sed -i 's/"headRefOid":"[0-9a-f]*"/"headRefOid":"0123456789abcdef0123456789abcdef01234567"/' "${CASE}/gh.json"
 deploy_ready
@@ -1157,8 +1288,10 @@ contains 'a head this checkout never had is named, not blamed on the tree' "${OU
 contains 'and it names the shape that causes it' "${OUT}" 'a squash or a rebase merge'
 absent 'and it is not quietly gated as a merge commit instead' "${OUT}" \
     'so the merge commit itself is what must be gated'
+fi # head-absent-from-checkout
 
 # --- 9. a phase that fails ----------------------------------------------------
+if cf_case_wanted failing-baseline; then
 fixture failing-baseline
 BASELINE_RC=1
 deploy_ready
@@ -1168,7 +1301,9 @@ OUT="$(deploy_env
 contains 'a baseline that cannot be taken stops the deploy' "${OUT}" 'STEP 0 FAILED rc=1'
 equals 'and nothing is built' "$(logged heavy.argv)" ''
 absent 'and it never says DONE' "${OUT}" 'DONE #90'
+fi # failing-baseline
 
+if cf_case_wanted failing-step; then
 fixture failing-step composer
 COMPOSE_FAIL=composer
 deploy_ready
@@ -1178,7 +1313,9 @@ OUT="$(deploy_env
 contains 'a failing step says which rc' "${OUT}" 'STEPS 1-10 FAILED rc=1'
 contains 'a failing step prints the tail of its log' "${OUT}" 'the last 20 lines of'
 absent 'a failing deploy never says DONE' "${OUT}" 'DONE #90'
+fi # failing-step
 
+if cf_case_wanted failing-verify; then
 fixture failing-verify
 VERIFY_RC=1
 deploy_ready
@@ -1188,8 +1325,10 @@ OUT="$(deploy_env
 contains 'a red verification is a failed deploy' "${OUT}" 'VERIFY FAILED rc=1'
 contains 'and it names the rollback' "${OUT}" 'Roll back to'
 absent 'and it never says DONE' "${OUT}" 'DONE #90'
+fi # failing-verify
 
 # --- 10. the job lands the merge that was gated, never what main became -------
+if cf_case_wanted checkout-ahead; then
 fixture checkout-ahead
 git_at merge -q --ff-only "${MERGE_SHA}"
 git_at commit -q --allow-empty -m 'committed on the box'
@@ -1200,7 +1339,9 @@ OUT="$(deploy_env
 contains 'a checkout ahead of the gated merge fails the job' "${OUT}" 'STEPS 1-10 FAILED'
 contains 'and says HEAD is not the resolved merge' "${OUT}" 'is not the resolved merge'
 absent 'and never reaches DONE' "${OUT}" 'DONE #90'
+fi # checkout-ahead
 
+if cf_case_wanted main-moves-late; then
 fixture main-moves-late
 git_at checkout -q -b later "${MERGE_SHA}"
 printf 'late\n' >"${ROOT}/app/late.txt"
@@ -1218,6 +1359,7 @@ OUT="$(deploy_env
 contains 'main moving under the lock changes nothing' "${OUT}" "DONE #90 live ${MERGE_SHA} was"
 equals 'the job lands the resolved merge' "$(git_at rev-parse HEAD)" "${MERGE_SHA}"
 absent 'the commit that arrived late never reaches the disk' "$(ls "${ROOT}/app")" 'late.txt'
+fi # main-moves-late
 
 # --- 11. the gates record, and only for a whole run ---------------------------
 if grep -q 'PW_ARGS\[@\]}" -eq 0' "${E2E_SH}"; then
@@ -1259,6 +1401,7 @@ fi
 
 # --- 11b. the browser gate refuses a tree uid 115 does not own, before docker -----
 # The committed e2e.sh, root's, in a case dir only 65534 owns; its ledger arm reaches the fake git-as.
+if cf_case_wanted e2e-preflight; then
 fixture e2e-preflight
 install -m 0755 "${SCRIPT_DIR}/e2e.sh" "${CASE}/scripts/e2e.sh"
 : >"${CASE}/e2e-ledger"
@@ -1279,8 +1422,10 @@ equals 'and docker is asked nothing' "$(logged docker.argv)" ''
 equals 'and its ledger arm asked only the fake git-as' "$(logged git-as.argv)" \
     'orbit -C /srv/deploy-test/orbit/e2e-preflight rev-parse HEAD'
 equals 'and the ledger holds no line for a refused tree' "$(wc -l <"${CASE}/e2e-ledger")" '0'
+fi # e2e-preflight
 
 # --- 12. the ledger writer ----------------------------------------------------
+if cf_case_wanted ledger-writer; then
 fixture ledger-writer
 deploy_ready
 GATE_LEDGER_GIT="/usr/bin/git -C ${ROOT}"
@@ -1309,8 +1454,10 @@ DIRTY_ERR="$(GATE_LEDGER="${LEDGER_OUT}" \
 equals 'a dirty tree writes no row' "$(wc -l <"${LEDGER_OUT}")" '2'
 contains 'and says to commit first' "${DIRTY_ERR}" 'gate-ledger: dirty tree: no ledger row — commit, then gate the tip'
 unset GATE_LEDGER_GIT
+fi # ledger-writer
 
 # --- 13. a restart is not readiness ------------------------------------------
+if cf_case_wanted health-immediate; then
 fixture health-immediate
 deploy_ready
 OUT="$(deploy_env
@@ -1320,7 +1467,9 @@ contains 'a container already healthy is waited on for no time at all' "${OUT}" 
     'HEALTH horizon healthy 0s after the restart'
 contains 'and the battery still runs' "$(logged verify.argv)" '--backend-only'
 contains 'and the deploy finishes' "${OUT}" 'DONE #'
+fi # health-immediate
 
+if cf_case_wanted health-slow; then
 fixture health-slow
 HEALTHY_AFTER=2
 HEALTH_TIMEOUT=9
@@ -1332,7 +1481,9 @@ contains 'a container that reports healthy late is waited for, not failed' "${OU
     'HEALTH horizon healthy 1s after the restart'
 contains 'and the battery runs once it is healthy' "$(logged verify.argv)" '--backend-only'
 contains 'and a slow healthcheck still finishes the deploy' "${OUT}" 'DONE #'
+fi # health-slow
 
+if cf_case_wanted health-never; then
 fixture health-never
 HEALTHY_AFTER=999
 HEALTH_TIMEOUT=2
@@ -1349,7 +1500,9 @@ contains 'and it prints the last healthchecks the container itself recorded' "${
 absent 'and it never sends the operator to the rollback block' "${OUT}" 'rollback block'
 absent 'the battery is not run against a stack that is still starting' "$(logged verify.argv)" '--backend-only'
 absent 'and a deploy that stopped there never says DONE' "${OUT}" 'DONE #'
+fi # health-never
 
+if cf_case_wanted health-unreadable; then
 fixture health-unreadable
 COMPOSE_FAIL='ps horizon'
 deploy_ready
@@ -1361,7 +1514,9 @@ absent 'and a docker that will not answer is never read as nothing to wait for' 
     'HEALTH nothing to wait for'
 absent 'and the battery is not run on a stack nothing could read' "$(logged verify.argv)" '--backend-only'
 absent 'and a deploy that could not read docker never says DONE' "${OUT}" 'DONE #'
+fi # health-unreadable
 
+if cf_case_wanted health-unhealthy; then
 fixture health-unhealthy
 UNHEALTHY=horizon
 HEALTH_TIMEOUT=9
@@ -1374,7 +1529,9 @@ contains 'a container that is definitively unhealthy is not polled to the timeou
 contains 'and it says the release is landed and serving' "${OUT}" \
     'THE RELEASE IS LANDED AND SERVING and this is NOT a rollback'
 absent 'and the battery is not run against it' "$(logged verify.argv)" '--backend-only'
+fi # health-unhealthy
 
+if cf_case_wanted health-none; then
 fixture health-none
 HEALTHCHECKED=none
 deploy_ready
@@ -1384,7 +1541,9 @@ OUT="$(deploy_env
 contains 'the set waited for is what docker reports, not a list in the script' "${OUT}" \
     'HEALTH nothing to wait for'
 contains 'and a stack docker never checks still deploys' "${OUT}" 'DONE #'
+fi # health-none
 
+if cf_case_wanted health-elsewhere; then
 fixture health-elsewhere
 HEALTHCHECKED='app web'
 deploy_ready
@@ -1393,6 +1552,7 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/health-elsewhere/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a healthcheck on another service moves the wait onto it' "${OUT}" 'HEALTH app web healthy'
 absent 'and horizon is not waited for where docker does not check it' "${OUT}" 'HEALTH app horizon'
+fi # health-elsewhere
 
 # --- 14. the helpers deploy.sh reads -----------------------------------------
 HELPER_RULE='a helper is read from the script directory, never from the checkout being deployed'
@@ -1419,6 +1579,7 @@ job_stalled() { # name, log line
 }
 TIMED_OUT='REFUSED: git did not answer in 1s:'
 
+if cf_case_wanted stall-branch; then
 stalled stall-branch 'rev-parse --abbrev-ref HEAD'
 deploy_ready
 OUT="$(deploy_env
@@ -1427,7 +1588,9 @@ OUT="$(deploy_env
 equals 'a branch read that never answers exits' "${RUN_RC}" 1
 contains 'and is refused as a timeout' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse --abbrev-ref HEAD"
 untouched 'a branch read that never answers'
+fi # stall-branch
 
+if cf_case_wanted fail-branch; then
 fixture fail-branch
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" FAIL_ON='rev-parse --abbrev-ref HEAD'
 deploy_ready
@@ -1436,7 +1599,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 60 /bin/bash /srv/deploy-test/orbit/fail-branch/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a branch read git fails is named as that failure' "${OUT}" "reading the branch of ${ROOT} exited 128"
 absent 'not as a checkout off main' "${OUT}" 'is not on main'
+fi # fail-branch
 
+if cf_case_wanted stall-log; then
 stalled stall-log 'log --oneline -3'
 deploy_ready
 OUT="$(deploy_env
@@ -1444,7 +1609,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-log/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a history read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit log --oneline -3"
 untouched 'a history read that never answers'
+fi # stall-log
 
+if cf_case_wanted stall-head-fetch; then
 stalled stall-head-fetch 'fetch origin'
 deploy_ready
 OUT="$(deploy_env
@@ -1452,7 +1619,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-head-fetch/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "the head check's fetch that never answers is refused" "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit fetch origin"
 untouched "the head check's fetch that never answers"
+fi # stall-head-fetch
 
+if cf_case_wanted stall-head-cat; then
 stalled stall-head-cat 'cat-file -e'
 deploy_ready
 OUT="$(deploy_env
@@ -1460,7 +1629,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-head-cat/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "the head check's commit read that never answers is refused" "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit cat-file -e"
 untouched "the head check's commit read that never answers"
+fi # stall-head-cat
 
+if cf_case_wanted stall-before; then
 stalled stall-before 'rev-parse --short HEAD'
 deploy_ready
 OUT="$(deploy_env
@@ -1469,7 +1640,9 @@ OUT="$(deploy_env
 contains 'a rollback-target read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse --short HEAD"
 absent 'and nothing reaches STEP 1' "${OUT}" 'STEP 1 rollback target'
 untouched 'a rollback-target read that never answers'
+fi # stall-before
 
+if cf_case_wanted stall-job-status; then
 stalled stall-job-status 'status --short'
 deploy_ready
 OUT="$(deploy_env
@@ -1477,7 +1650,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-job-status/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 job_stalled "the job's status that never answers" 'STEP 1 FAILED: git did not answer in 1s, and the live tree did not move'
 equals "the job's status that never answers: the checkout did not move" "$(git_at rev-parse HEAD)" "${LIVE_SHA}"
+fi # stall-job-status
 
+if cf_case_wanted stall-job-fetch; then
 stalled stall-job-fetch 'fetch origin' 2
 deploy_ready
 OUT="$(deploy_env
@@ -1485,7 +1660,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-job-fetch/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 job_stalled "the job's fetch that never answers" 'STEP 1 FAILED: git did not answer in 1s, and the live tree did not move'
 equals "the job's fetch that never answers: the checkout did not move" "$(git_at rev-parse HEAD)" "${LIVE_SHA}"
+fi # stall-job-fetch
 
+if cf_case_wanted stall-job-merge; then
 stalled stall-job-merge 'merge --ff-only'
 deploy_ready
 OUT="$(deploy_env
@@ -1493,7 +1670,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-job-merge/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 job_stalled "the job's fast-forward that never answers" "STEP 1 FAILED: git did not answer in 1s merging ${MERGE_SHA}"
 absent 'and no migration runs after it' "$(logged compose.argv)" 'migrate --force'
+fi # stall-job-merge
 
+if cf_case_wanted stall-job-landed; then
 stalled stall-job-landed 'rev-parse HEAD' 2
 deploy_ready
 OUT="$(deploy_env
@@ -1501,7 +1680,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-job-landed/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 job_stalled "the job's landed-head read that never answers" 'STEP 1 FAILED: git did not answer in 1s, so the landed commit is unknown'
 absent 'and no migration runs after it' "$(logged compose.argv)" 'migrate --force'
+fi # stall-job-landed
 
+if cf_case_wanted stall-base-diff; then
 stalled stall-base-diff 'diff --name-only'
 deploy_ready
 OUT="$(deploy_env
@@ -1509,7 +1690,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-base-diff/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a base read that never answers is refused' "${OUT}" 'REFUSED: git did not answer in 1s'
 untouched 'a base read that never answers'
+fi # stall-base-diff
 
+if cf_case_wanted stall-job-diff; then
 stalled stall-job-diff 'diff --name-only' 1
 deploy_ready
 OUT="$(deploy_env
@@ -1517,7 +1700,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-job-diff/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 job_stalled "the job's what-moved read that never answers" 'STEP 3 FAILED: git did not answer in 1s reading what moved'
 absent 'and no migration runs after it' "$(logged compose.argv)" 'migrate --force'
+fi # stall-job-diff
 
+if cf_case_wanted stall-vhost; then
 stalled stall-vhost 'diff --name-only' 4
 deploy_ready
 OUT="$(deploy_env
@@ -1525,7 +1710,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-vhost/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a vhost read that never answers is announced' "${OUT}" 'HOST VHOST UNKNOWN: git did not answer in 1s'
 contains 'and DONE carries it' "${OUT}" 'vhost-unknown'
+fi # stall-vhost
 
+if cf_case_wanted stall-land-merge; then
 stalled stall-land-merge 'merge --ff-only' 0 0
 deploy_ready
 OUT="$(deploy_env
@@ -1534,7 +1721,9 @@ OUT="$(deploy_env
 equals 'a landing whose fast-forward never answers exits' "${RUN_RC}" 4
 contains 'and is not called unchanged' "${OUT}" "NOT LANDED: git did not answer in 1s merging ${MERGE_SHA}"
 absent 'and it never says DONE' "${OUT}" 'DONE #'
+fi # stall-land-merge
 
+if cf_case_wanted stall-land-head; then
 stalled stall-land-head 'rev-parse --short HEAD' 1 0
 deploy_ready
 OUT="$(deploy_env
@@ -1542,7 +1731,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-land-head/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a landing whose head read never answers says the head is unknown' "${OUT}" 'head unknown (git did not answer in 1s)'
 contains 'and DONE carries it as RED' "${OUT}" 'RED head unknown'
+fi # stall-land-head
 
+if cf_case_wanted stall-nothing; then
 stalled stall-nothing 'rev-parse HEAD' 0 2
 deploy_ready
 OUT="$(deploy_env
@@ -1550,7 +1741,9 @@ OUT="$(deploy_env
     /usr/bin/timeout 20 /bin/bash /srv/deploy-test/orbit/stall-nothing/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'a nothing-to-land head read that never answers is refused' "${OUT}" "${TIMED_OUT} ${BIN}/git-stalls -C ${CASE}/orbit rev-parse HEAD"
 absent 'and it is not called nothing to land' "${OUT}" 'NOTHING TO LAND'
+fi # stall-nothing
 
+if cf_case_wanted stall-classifier; then
 fixture stall-classifier
 cp "${REAL_CLASSIFIER}" "${CASE}/scripts/docs-only.sh"
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" GIT_TIMEOUT=1 STALL_ON='merge-base --is-ancestor'
@@ -1562,8 +1755,10 @@ equals 'a classifier whose git never answers exits' "${RUN_RC}" 1
 contains 'and is stopped as a timeout' "${OUT}" "STOP: git did not answer in 1s while the classifier read ${ROOT}"
 absent 'and it is not read as git failing' "${OUT}" 'STOP: git itself failed'
 untouched 'a classifier whose git never answers'
+fi # stall-classifier
 
 # --- 16. from main: deploy-on-merge's judge (card 614) ------------------------
+if cf_case_wanted fm-usage; then
 fixture fm-usage frommain
 for bad in '--from-main 90' '--decide-only' '90 --decide-only' '--from-main --gated-by-hand'; do
     deploy_ready
@@ -1575,6 +1770,7 @@ for bad in '--from-main 90' '--decide-only' '90 --decide-only' '--from-main --ga
 done
 contains 'they print the usage, naming --from-main' "${OUT}" \
     'usage: fleet-deploy orbit <PR#> [--gated-by-hand] | scripts/deploy.sh --from-main [--decide-only]'
+fi # fm-usage
 
 record_row() {
     install -d -m 700 "${CASE}/records"
@@ -1604,6 +1800,7 @@ refused_untouched() { # name
     live_is "$1: the live tree did not move" "${LIVE_SHA}"
 }
 
+if cf_case_wanted fm-good; then
 fm_case fm-good "${FM_GOOD}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1621,7 +1818,9 @@ contains "root's record ends on the merge" "$(recorded | tail -n 1)" "DONE ${FM_
 contains 'the signature is checked against the pinned keyring' "$(cat "${CASE}/gnupg/verify-calls" 2>/dev/null)" "${CASE}/gnupg"
 contains 'heavy-work waits no longer than the freshness window left' "$(logged heavy.maxwait)" "$(( 1800 - 60 ))"
 contains 'the job re-judges freshness once it has the slot' "$(cat "${LOGS}"/*.log 2>/dev/null)" "-le $(( FM_TS + 1800 )) ] || { echo \"TOO LATE:"
+fi # fm-good
 
+if cf_case_wanted fm-docs; then
 fm_case fm-docs "${FM_GOOD}"
 CLASSIFY_RC=0
 deploy_ready
@@ -1631,7 +1830,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals 'from main, a docs-only merge lands and exits' "${RUN_RC}" 0
 contains 'it lands without the job' "${OUT}" "LANDED docs-only ${FM_GOOD:0:7}"
 contains "and root's record ends on it" "$(recorded | tail -n 1)" "DONE ${FM_GOOD} "
+fi # fm-docs
 
+if cf_case_wanted fm-docs-down; then
 fm_case fm-docs-down "${FM_GOOD}"
 CLASSIFY_RC=0
 CURL_CODE=500
@@ -1640,7 +1841,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     PATH=/srv/deploy-test/orbit/fm-docs-down/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/fm-docs-down/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'from main, a docs-only landing onto a site that stopped answering exits' "${RUN_RC}" 4
+fi # fm-docs-down
 
+if cf_case_wanted fm-docs-noff; then
 fm_case fm-docs-noff "${FM_GOOD}"
 CLASSIFY_RC=0
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" FAIL_ON='merge --ff-only'
@@ -1650,7 +1853,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-docs-noff/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'from main, a refused fast-forward, which moves nothing, exits' "${RUN_RC}" 2
 live_is 'and the live tree did not move' "${LIVE_SHA}"
+fi # fm-docs-noff
 
+if cf_case_wanted fm-no-fetch; then
 fm_case fm-no-fetch "${FM_GOOD}"
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" FAIL_ON='fetch origin'
 deploy_ready
@@ -1660,7 +1865,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 contains 'a live checkout that cannot fetch main is refused before the classifier' "${OUT}" \
     "REFUSED: fetching origin into ${ROOT} failed, so the classifier could not read main ${FM_GOOD}"
 refused_untouched 'a live checkout that cannot fetch'
+fi # fm-no-fetch
 
+if cf_case_wanted fm-late; then
 fm_case fm-late "${FM_GOOD}"
 printf '%s\n' "$(( FM_TS + 1801 ))" >"${CASE}/slot-at"
 deploy_ready
@@ -1671,7 +1878,9 @@ equals 'a slot won after the window closed is refused and exits' "${RUN_RC}" 2
 contains 'it says TOO LATE' "${OUT}" "TOO LATE: main ${FM_GOOD} did not get the heavy-work slot"
 absent 'and names no rollback target' "${OUT}" 'ROLLBACK TARGET'
 live_is 'and the live tree did not move' "${LIVE_SHA}"
+fi # fm-late
 
+if cf_case_wanted fm-giveup; then
 fm_case fm-giveup "${FM_GOOD}"
 : >"${CASE}/heavy-giveup"
 deploy_ready
@@ -1680,7 +1889,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-giveup/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'a heavy-work give-up is refused and exits' "${RUN_RC}" 2
 contains 'as too late' "${OUT}" 'did not get the heavy-work slot inside its freshness window'
+fi # fm-giveup
 
+if cf_case_wanted fm-dirtied; then
 fm_case fm-dirtied "${FM_GOOD}"
 : >"${CASE}/heavy-giveup"
 : >"${CASE}/heavy-dirties"
@@ -1690,7 +1901,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-dirtied/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'a failed job that left a file in the live tree is a failure after STEP 1 and exits' "${RUN_RC}" 4
 contains 'and names the rollback target' "${OUT}" "ROLLBACK TARGET ${LIVE_SHA}"
+fi # fm-dirtied
 
+if cf_case_wanted fm-migrate; then
 fm_case fm-migrate "${FM_GOOD}"
 COMPOSE_FAIL=migrate
 deploy_ready
@@ -1699,7 +1912,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-migrate/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'from main, a step that fails after the fast-forward exits' "${RUN_RC}" 4
 contains 'and names the rollback target' "${OUT}" "ROLLBACK TARGET ${LIVE_SHA}"
+fi # fm-migrate
 
+if cf_case_wanted fm-decide; then
 fm_case fm-decide "${FM_GOOD}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1709,7 +1924,9 @@ equals '--decide-only on a deployable merge exits' "${RUN_RC}" 0
 contains 'it says what it would deploy' "${OUT}" "WOULD DEPLOY #${PR_NUMBER} ${FM_GOOD} head ${HEAD_SHA} was ${LIVE_SHA}"
 absent 'and stops before STEP 1' "${OUT}" 'STEP 1 rollback target'
 live_is '--decide-only: the live tree did not move' "${LIVE_SHA}"
+fi # fm-decide
 
+if cf_case_wanted fm-decide-classifier-stops; then
 fm_case fm-decide-classifier-stops "${FM_GOOD}"
 CLASSIFY_RC=3
 deploy_ready
@@ -1719,7 +1936,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals '--decide-only on a merge the classifier refuses exits' "${RUN_RC}" 2
 contains 'it is the classifier STOP' "${OUT}" 'STOP: the classifier refused.'
 absent 'and never says it would deploy' "${OUT}" 'WOULD DEPLOY'
+fi # fm-decide-classifier-stops
 
+if cf_case_wanted fm-live; then
 fm_case fm-live "${FM_GOOD}"
 record_row "DONE ${FM_GOOD} 2026-10-02T00:00:00Z fixture"
 deploy_ready
@@ -1729,7 +1948,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals 'main that is already root record exits' "${RUN_RC}" 0
 contains 'is already live' "${OUT}" "ALREADY LIVE main ${FM_GOOD}"
 absent 'and nothing runs' "$(logged heavy.argv)" 'orbit-deploy'
+fi # fm-live
 
+if cf_case_wanted fm-red-e2e; then
 fm_case fm-red-e2e "${FM_GOOD}"
 printf '%s ci 2026-10-15T20:00:00Z 0 -\n%s e2e 2026-10-15T20:30:00Z 1 -\n' "${HEAD_SHA}" "${HEAD_SHA}" >"${LEDGER}"
 deploy_ready
@@ -1738,7 +1959,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-red-e2e/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'from main, a red e2e row is refused' "${OUT}" "REFUSED: the ledger holds no green e2e for ${HEAD_SHA:0:7}"
 refused_untouched 'from main, red e2e'
+fi # fm-red-e2e
 
+if cf_case_wanted fm-unsigned; then
 fm_case fm-unsigned "${FM_UNSIGNED}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1746,7 +1969,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-unsigned/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'an unsigned merge is refused' "${OUT}" 'carries no good GitHub signature (%G? N)'
 refused_untouched 'an unsigned merge'
+fi # fm-unsigned
 
+if cf_case_wanted fm-wrong-key; then
 fm_case fm-wrong-key "${FM_GOOD}"
 printf 'wrong-key\n' >"${CASE}/gnupg/fake-mode"
 deploy_ready
@@ -1755,7 +1980,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-wrong-key/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a merge signed by another key is refused' "${OUT}" "not GitHub's web-flow key 968479A1AFF927E37D1A566BB5690EEEBB952194"
 refused_untouched 'another key'
+fi # fm-wrong-key
 
+if cf_case_wanted fm-moved; then
 fm_case fm-moved "${FM_MOVED}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1763,7 +1990,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-moved/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a merge whose tree is not its head is refused' "${OUT}" "is not the tree of its head ${HEAD_SHA}"
 refused_untouched 'a moved tree'
+fi # fm-moved
 
+if cf_case_wanted fm-one-parent; then
 fm_case fm-one-parent "${HEAD_SHA}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1771,7 +2000,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-one-parent/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a one-parent main is refused' "${OUT}" "main ${HEAD_SHA} has 1 parent(s)"
 refused_untouched 'a one-parent main'
+fi # fm-one-parent
 
+if cf_case_wanted fm-local; then
 fm_case fm-local "${FM_LOCAL}"
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1779,7 +2010,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-local/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a merge someone else committed is refused' "${OUT}" 'was not committed by GitHub <noreply@github.com>'
 refused_untouched 'a local merge'
+fi # fm-local
 
+if cf_case_wanted fm-stale; then
 fm_case fm-stale "${FM_GOOD}"
 printf '%s\n' "$(( FM_TS + 1801 ))" >"${CASE}/now"
 deploy_ready
@@ -1788,7 +2021,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-stale/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a merge older than 30 minutes is refused' "${OUT}" 'past the 30-min window an unattended deploy has'
 refused_untouched 'a stale merge'
+fi # fm-stale
 
+if cf_case_wanted fm-no-record; then
 fm_case fm-no-record "${FM_GOOD}"
 rm -f "${CASE}/records/orbit.record"
 deploy_ready
@@ -1797,7 +2032,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-no-record/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'no live record is refused' "${OUT}" 'so root has no live record: fleet-deploy-on-merge --seed orbit writes the first one.'
 refused_untouched 'no record'
+fi # fm-no-record
 
+if cf_case_wanted fm-tree-moved; then
 fm_case fm-tree-moved "${FM_GOOD}"
 record_row "DONE ${FM_UNSIGNED} 2026-10-02T00:00:00Z fixture"
 deploy_ready
@@ -1806,7 +2043,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-tree-moved/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains "a live tree that is not root's record is refused loudly" "${OUT}" "LIVE TREE MOVED: ${ROOT}/.git/HEAD is ${LIVE_SHA}"
 refused_untouched 'a moved live tree'
+fi # fm-tree-moved
 
+if cf_case_wanted fm-open-record; then
 fm_case fm-open-record "${FM_GOOD}"
 chmod 644 "${CASE}/records/orbit.record"
 deploy_ready
@@ -1815,7 +2054,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-open-record/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a record others can read is refused' "${OUT}" "root's record ${CASE}/records/orbit.record is not a 600 file in a 700 directory, both owned by uid $(id -u): nothing is judged"
 refused_untouched 'an unsafe record'
+fi # fm-open-record
 
+if cf_case_wanted fm-short-record; then
 fm_case fm-short-record "${FM_GOOD}"
 record_row "DONE ${LIVE_SHA:0:12} 2026-10-02T00:00:00Z fixture"
 deploy_ready
@@ -1824,7 +2065,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-short-record/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a short-sha record is refused, never expanded' "${OUT}" "(${LIVE_SHA:0:12} in ${CASE}/records/orbit.record) is not a full sha"
 refused_untouched 'a short-sha record'
+fi # fm-short-record
 
+if cf_case_wanted fm-not-ancestor; then
 fm_case fm-not-ancestor "${FM_GOOD}"
 git_at reset -q --hard "${FM_UNSIGNED}"
 record_row "DONE ${FM_UNSIGNED} 2026-10-02T00:00:00Z fixture"
@@ -1836,7 +2079,9 @@ contains 'a record main does not descend from is refused' "${OUT}" "root's recor
 equals 'a record main does not descend from exits' "${RUN_RC}" 2
 absent 'a record main does not descend from: nothing reaches STEP 1' "${OUT}" 'STEP 1 rollback target'
 live_is 'a record main does not descend from: the live tree did not move' "${FM_UNSIGNED}"
+fi # fm-not-ancestor
 
+if cf_case_wanted fm-no-key; then
 fm_case fm-no-key "${FM_GOOD}"
 rm -f "${CASE}/deploy-key"
 deploy_ready
@@ -1845,7 +2090,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-no-key/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a missing deploy key is refused' "${OUT}" "the deploy key ${CASE}/deploy-key is not a regular file"
 refused_untouched 'no deploy key'
+fi # fm-no-key
 
+if cf_case_wanted fm-mirror-stalls; then
 fm_case fm-mirror-stalls "${FM_GOOD}"
 MIRROR_GIT='git-mirror-stalls'
 GIT_TIMEOUT=1
@@ -1855,7 +2102,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /usr/bin/timeout 60 /bin/bash /srv/deploy-test/orbit/fm-mirror-stalls/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a mirror fetch that never answers is refused as a timeout' "${OUT}" "REFUSED: git did not answer in 1s in the mirror ${CASE}/mirror.git: git fetch"
 refused_untouched 'a stalled mirror'
+fi # fm-mirror-stalls
 
+if cf_case_wanted fm-red; then
 fm_case fm-red "${FM_GOOD}"
 CLASSIFY_RC=0
 CASE_GIT="${BIN}/git-stalls -C ${ROOT}" STALL_ON='rev-parse --short HEAD' GIT_TIMEOUT=1
@@ -1865,7 +2114,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /usr/bin/timeout 60 /bin/bash /srv/deploy-test/orbit/fm-red/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'from main, live with a RED, exits' "${RUN_RC}" 3
 contains 'and the DONE line carries it' "$(printf '%s\n' "${OUT}" | grep '^DONE #')" 'RED head unknown'
+fi # fm-red
 
+if cf_case_wanted fm-vhost; then
 fm_case fm-vhost good nginx
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1884,7 +2135,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals 'the same moved vhost again exits' "${RUN_RC}" 2
 contains 'refuses without a second alarm' "${OUT}" "REFUSED: HOST VHOST NEEDED ${FM_GOOD}, alarmed once already"
 absent 'and prints no second RED line' "${OUT}" 'RED: HOST VHOST'
+fi # fm-vhost
 
+if cf_case_wanted fm-vhost-new-sha; then
 fm_case fm-vhost-new-sha good nginx
 printf '%s\n' "${LIVE_SHA}" >"${CASE}/deploy.vhost-red"
 deploy_ready
@@ -1894,7 +2147,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals 'a moved vhost on a sha not yet alarmed, the alarm code, exits' "${RUN_RC}" 6
 contains 'an earlier sha alarmed still leaves a RED line naming the new one' "${OUT}" "RED: HOST VHOST NEEDED ${FM_GOOD}: deploy by the runbook"
 equals 'and the new sha is kept after the earlier one' "$(cat "${CASE}/deploy.vhost-red" 2>/dev/null)" "$(printf '%s\n%s' "${LIVE_SHA}" "${FM_GOOD}")"
+fi # fm-vhost-new-sha
 
+if cf_case_wanted fm-vhost-shadow; then
 fm_case fm-vhost-shadow good nginx
 deploy_ready
 OUT="$(MERGE_SHA=''; deploy_env
@@ -1903,7 +2158,9 @@ OUT="$(MERGE_SHA=''; deploy_env
 equals '--decide-only on a moved vhost, the alarm code, exits' "${RUN_RC}" 6
 contains '--decide-only on a moved vhost is the same RED line' "${OUT}" "RED: HOST VHOST NEEDED ${FM_GOOD}: deploy by the runbook"
 absent '--decide-only on a moved vhost never says it would deploy' "${OUT}" 'WOULD DEPLOY'
+fi # fm-vhost-shadow
 
+if cf_case_wanted fm-vhost-unnoted; then
 fm_case fm-vhost-unnoted good nginx
 mkdir "${CASE}/deploy.vhost-red"
 deploy_ready
@@ -1912,7 +2169,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-vhost-unnoted/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 equals 'a vhost marker that cannot be written, the alarm code, exits' "${RUN_RC}" 6
 contains 'and says it cannot note the sha' "${OUT}" "cannot note ${FM_GOOD} in ${CASE}/deploy.vhost-red, so the next tick alarms again"
+fi # fm-vhost-unnoted
 
+if cf_case_wanted fm-vhost-nodiff; then
 fm_case fm-vhost-nodiff good nginx
 MIRROR_GIT='git-mirror-nodiff'
 deploy_ready
@@ -1921,7 +2180,9 @@ OUT="$(MERGE_SHA=''; deploy_env
     /bin/bash /srv/deploy-test/orbit/fm-vhost-nodiff/scripts/deploy.sh --from-main 2>&1)"; deploy_done
 contains 'a vhost diff the mirror cannot answer is refused' "${OUT}" 'the mirror cannot say whether deploy/nginx moved'
 refused_untouched 'no vhost answer'
+fi # fm-vhost-nodiff
 
+if cf_case_wanted fm-lock; then
 fm_case fm-lock good
 exec 7>>"${CASE}/deploy.lock"
 flock -n 7
@@ -1933,7 +2194,9 @@ exec 7>&-
 contains 'a held deploy lock is refused' "${OUT}" "REFUSED: another deploy holds ${CASE}/deploy.lock"
 equals 'lock busy, a code of its own, exits' "${RUN_RC}" 5
 live_is 'lock busy: the live tree did not move' "${LIVE_SHA}"
+fi # fm-lock
 
+if cf_case_wanted hand-lock; then
 fixture hand-lock
 exec 7>>"${CASE}/deploy.lock"
 flock -n 7
@@ -1944,10 +2207,16 @@ OUT="$(deploy_env
 exec 7>&-
 contains 'a hand deploy takes the same lock' "${OUT}" "REFUSED: another deploy holds ${CASE}/deploy.lock"
 equals 'and a busy lock exits' "${RUN_RC}" 5
+fi # hand-lock
 
 LEFT="$(sed -n 's/^-\([a-z0-9-]*\).*/\1/p' "${SCRIPT_DIR}/deploy-test-cases.txt")"
 printf '\ndeploy-test: %s cases left the root-run suite: %s\n' "$(printf '%s\n' "${LEFT}" | grep -c .)" \
     "$(printf '%s\n' "${LEFT}" | paste -sd, - | sed 's/,/, /g')"
+
+while IFS= read -r line; do
+    [ -z "${line}" ] || fail "check-filter: ${line}"
+done <<<"$(cf_finish)"
+printf 'TIMING templates=%s cases=%s\n' "$(seconds "${TEMPLATE_US}")" "$(seconds "$(($(now_us) - CASES_START - TEMPLATE_US))")"
 
 if [ "${fails}" -eq 0 ]; then
     printf '\ndeploy-test: all checks passed\n'
