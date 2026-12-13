@@ -6,9 +6,9 @@ The repeatable part — how to deploy on any ordinary morning after this — is
 [`.claude/commands/deploy.md`](../.claude/commands/deploy.md), and step (b) below
 is just "run that".
 
-**Where things stand as this is written:** `/var/www/orbit` is on `main` at
-`9ff72ee` with the whole stack up and answering on `127.0.0.1:3085`. The vhost is
-now live: installed at `/etc/nginx/sites-available/flights-ghiecode` and enabled
+**Where things stood when this list was written:** `/var/www/orbit` was on `main`
+at `9ff72ee` with the whole stack up and answering on `127.0.0.1:3085`. The vhost
+is now live: installed at `/etc/nginx/sites-available/flights-ghiecode` and enabled
 through its symlink in `sites-enabled`, so the app answers from the internet.
 When this list was first written nobody had looked at this app in a real browser,
 and that was the honest headline of this document.
