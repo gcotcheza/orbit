@@ -14,6 +14,11 @@ use PHPUnit\Framework\Attributes\Test;
  */
 final class ToolchainPinsTest extends TestCase
 {
+    /** Each pinned Composer release => the PluginInterface::PLUGIN_API_VERSION it writes into composer.lock. */
+    private const COMPOSER_PLUGIN_API = [
+        '2.11.3' => '2.11.0',
+    ];
+
     #[Test]
     public function the_playwright_driver_matches_the_browser_image(): void
     {
@@ -135,6 +140,42 @@ final class ToolchainPinsTest extends TestCase
                 .'whatever PECL serves that day. Write it as <name>-X.Y.Z, the version production runs.'
             );
         }
+    }
+
+    /** decision: composer-is-pinned-by-version */
+    #[Test]
+    public function the_lock_was_resolved_by_a_composer_of_the_pinned_plugin_api(): void
+    {
+        $this->assertSame(
+            1,
+            preg_match_all('#^COPY --from=(\S+) /usr/bin/composer /usr/bin/composer$#m', $this->read('docker/app/Dockerfile'), $copies),
+            'docker/app/Dockerfile should copy the composer binary out of one named image, in one line, so the '
+            .'Composer that installs production can be read from the file.'
+        );
+        if (preg_match('#^composer:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}$#', $copies[1][0], $version) !== 1) {
+            $this->fail(
+                "docker/app/Dockerfile copies Composer from `{$copies[1][0]}`, which is not composer:<x.y.z>@sha256:<digest>; "
+                .'without the full version and its digest it is whatever the registry pushed last.'
+            );
+        }
+
+        $pinned = $version[1];
+        $this->assertArrayHasKey(
+            $pinned,
+            self::COMPOSER_PLUGIN_API,
+            "docker/app/Dockerfile pins Composer {$pinned}, which this test has no plugin API version for. Add the pair "
+            .'(PluginInterface::PLUGIN_API_VERSION in that release) in the same commit as the bump.'
+        );
+
+        $lock = $this->decoded('composer.lock');
+        $this->assertArrayHasKey('plugin-api-version', $lock, 'composer.lock records no plugin-api-version, so nothing says which Composer resolved it.');
+        $this->assertSame(
+            self::COMPOSER_PLUGIN_API[$pinned],
+            $lock['plugin-api-version'],
+            "composer.lock was resolved by a Composer of another plugin API than the pinned {$pinned}, and production "
+            ."installs it with the pin. Re-resolve it with composer update --lock under composer:{$pinned}, or bump the "
+            .'pin and COMPOSER_PLUGIN_API together.'
+        );
     }
 
     private function matched(string $pattern, string $relative): string
