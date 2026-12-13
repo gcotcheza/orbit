@@ -14,7 +14,7 @@
 # beside this tree, in its lane, never loose in the shared scratch root, and is taken
 # from one sealed copy of scripts/ and of the lib (lib/gate/harness-copy.sh).
 #
-# `--worker <n>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; mutant_slot runs it
+# `--worker <n> <map>` runs mutation n alone, exiting 0 only if it was caught and 3 if the run must stop; mutant_slot runs it
 # into <dir>/<n>.out and <dir>/<n>.rc, run_slots starts the parent's slots, and `--slot <n> <dir>` runs one slot.
 # docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
 # shellcheck disable=SC2016  # every mutation below is sed source, not shell
@@ -24,7 +24,8 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SELF="${SCRIPT_DIR}/${BASH_SOURCE[0]##*/}"
 mutant_slot() { # <n> <work dir>
     [ -e "$2/$1.rc" ] && return 1
-    bash -- "${SELF}" --worker "$1" >"$2/$1.out" 2>&1
+    # fd 3 is this run's own output, where a worker prints its TIME line as it finishes.
+    bash -- "${SELF}" --worker "$1" "$2/case-map" 3>&1 >"$2/$1.out" 2>&1
     local rc=$?
     printf %s "${rc}" >"$2/$1.rc"
     # A worker's MUTANT_STOP (lib/gate/mutant-verdict.sh) becomes 255, which tells run_slots to start no further slot.
@@ -69,8 +70,13 @@ deploy_lib_ready || exit 1
 . "${SCRIPT_DIR}/lib/gate/lane-work-dir.sh"
 # shellcheck source=scripts/lib/gate/harness-copy.sh
 . "${SCRIPT_DIR}/lib/gate/harness-copy.sh"
+# shellcheck source=scripts/lib/gate/check-filter.sh
+. "${SCRIPT_DIR}/lib/gate/check-filter.sh"
+# A TERM reaches this shell and its harness at once; the harness is stopped first, or its writes refill the dir being removed.
+HARNESS_PID=''
+WORK=''
+trap 'run_capped_drop "${HARNESS_PID}" "${WORK}"' EXIT
 WORK="$(gate_lane_work_dir "${SCRIPT_DIR}/.." orbit-deploy-mutants)" || exit 1
-trap 'rm -rf "${WORK:?}"' EXIT
 PRISTINE="${WORK}/pristine"
 PRISTINE_LIB="${WORK}/pristine-lib"
 PRISTINE_RUNBOOK="${WORK}/pristine-runbook"
@@ -81,12 +87,13 @@ missed=0
 n=0
 ran=0
 ONLY=''
+CASE_MAP="${WORK}/case-map"
 
 if [ $# -gt 0 ]; then
-    if [ "$1" = '--worker' ] && [ $# -eq 2 ] && [ -n "$2" ] && [ -z "${2//[0-9]/}" ]; then
-        ONLY=$2
+    if [ "$1" = '--worker' ] && [ $# -eq 3 ] && [ -n "$2" ] && [ -z "${2//[0-9]/}" ] && [ -s "$3" ]; then
+        ONLY=$2 CASE_MAP=$3
     else
-        printf 'usage: %s [--worker <n>]\n' "${0##*/}" >&2
+        printf 'usage: %s [--worker <n> <case map>]\n' "${0##*/}" >&2
         exit 2
     fi
 fi
@@ -96,9 +103,14 @@ JOBS=1
 
 mutant() {
     n=$((n + 1))
+    if [ -z "${ONLY}" ] && [ "$(mutant_harness "$2")" = deploy-test.sh ]; then
+        printf '%s\n' "${@:4}" >"${WORK}/expects-${n}"
+    fi
     [ "${ONLY}" = "${n}" ] || return 0
     ran=$((ran + 1))
+    local t0=${SECONDS}
     run_mutant "$@"
+    { true >&3; } 2>/dev/null && printf 'TIME %s %ss %s\n' "${n}" "$((SECONDS - t0))" "$1" >&3
 }
 
 # A deploy-test.sh or deny-control mutant whose red shows in scripts/deploy-test-guards-test.sh, which reads it.
@@ -107,7 +119,7 @@ guards_mutant() { GUARDS_HARNESS=1 mutant "$@"; }
 deploy_test_mutant() { DEPLOY_TEST_HARNESS=1 mutant "$@"; }
 
 run_mutant() {
-    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher started
+    local name=$1 target=$2 expr=$3 rc dir harness log pid watcher started why
     local -a harness_args=()
     shift 3
     mutant_root_absent /srv/deploy-test/orbit /srv/deploy-test/orbit.lock "before mutation ${n}, ${name}" || exit "${MUTANT_STOP}"
@@ -134,6 +146,14 @@ run_mutant() {
         missed=$((missed + 1))
         return
     fi
+    if [ "${harness##*/}" = deploy-test.sh ]; then
+        printf '%s\n' "$@" >"${dir}/expects"
+        if why="$(cf_cases_for "${dir}/expects" "${CASE_MAP}" 2>&1 >/dev/null)"; then
+            harness_args=(--checks "${dir}/expects" --map "${CASE_MAP}")
+        else
+            printf 'UNFILTERED %s: every case runs, as %s\n' "${name}" "${why#check-filter: REFUSED: }"
+        fi
+    fi
     # Nothing after the last expected red is read, so the harness is stopped there;
     # TMPDIR keeps what a stopped one leaves inside this mutant's copy.
     log="${dir}/harness.out"
@@ -143,8 +163,9 @@ run_mutant() {
     # setsid: stopping the harness must take the deploy it is running with it,
     # or an orphan writes into a directory this script is already removing.
     TMPDIR="${dir}/tmp" DEPLOY_MD="${dir}/.claude/commands/deploy.md" \
-        run_capped "${HARNESS_TIMEOUT}" bash -- "${harness}" "${harness_args[@]}" >"${log}" 2>&1 &
+        run_capped "${HARNESS_TIMEOUT}" bash -- "${harness}" "${harness_args[@]}" >"${log}" 2>&1 3>&- &
     pid=$!
+    HARNESS_PID=${pid}
     (
         while kill -0 "${pid}" 2>/dev/null; do
             all_red "${log}" "$@" && { run_capped_stop "${pid}"; break; }
@@ -154,6 +175,7 @@ run_mutant() {
     watcher=$!
     wait "${pid}"
     rc=$?
+    HARNESS_PID=''
     kill "${watcher}" 2>/dev/null
     wait "${watcher}" 2>/dev/null
     # A KILLed harness never runs its own wipe, so this one runs whatever rc it returned.
@@ -906,11 +928,26 @@ fi
 # One unmutated run first: each fixture commit runs the fleet hook, and the suite
 # must pass, or no mutant's red means anything.
 mkdir -p "${WORK}/unmutated/tmp"
-if ! TMPDIR="${WORK}/unmutated/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" >"${WORK}/unmutated.out" 2>&1; then
+if ! TMPDIR="${WORK}/unmutated/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --write-map "${CASE_MAP}" >"${WORK}/unmutated.out" 2>&1; then
     tail -20 "${WORK}/unmutated.out" >&2
     printf 'deploy-mutants: the unmutated suite fails, so no mutant was run\n' >&2
     exit 1
 fi
+grep '^TIMING ' "${WORK}/unmutated.out"
+if [ ! -s "${CASE_MAP}" ]; then
+    printf 'deploy-mutants: the unmutated suite wrote no case map, so no mutant was run\n' >&2
+    exit 1
+fi
+# A filtered red must be the mutation's: the unmutated suite first runs green under each filter a mutant will use.
+mkdir -p "${WORK}/filtered/tmp"
+case_sets="$(cf_distinct_cases "${CASE_MAP}" "${WORK}"/expects-*)"
+printf 'pristine filtered runs: %s case sets\n' "$(grep -c . <<<"${case_sets}")"
+while IFS= read -r expects; do
+    [ -n "${expects}" ] || continue
+    TMPDIR="${WORK}/filtered/tmp" bash -- "${SCRIPT_DIR}/deploy-test.sh" --checks "${expects}" --map "${CASE_MAP}" >"${WORK}/filtered.out" 2>&1
+    cf_prove_case_set "$?" "${WORK}/filtered.out" "${expects}" || exit "${MUTANT_STOP}"
+done <<<"${case_sets}"
+printf 'deploy-mutants: the unmutated suite is green under each case set\n'
 if ! bash -- "${SCRIPT_DIR}/deploy-lib-test.sh" "${SCRIPT_DIR}/.." >"${WORK}/unmutated-lib.out" 2>&1; then
     grep '^FAIL ' "${WORK}/unmutated-lib.out" | cut -c1-200 >&2
     printf 'deploy-mutants: the unmutated deploy-lib-test.sh fails, so no mutant was run\n' >&2

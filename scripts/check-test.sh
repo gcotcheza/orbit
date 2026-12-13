@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs scripts/check.sh from a copy of <tree>'s scripts/ in a throwaway root, git and docker faked:
-# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts and networks, each refusal's red row, and the test-root lock helper.
+# the CI_GIT seam, the stack guard, the lint list, the W7, unzip, vendor, T9, run-as-nobody and npm advisory steps, the stock-image floors wrapper and the overlay's mounts, networks and Composer cache, each refusal's red row, and the test-root lock helper.
 # On the host as root, as the gate's other host suites. docs/DECISIONS.md, deploy-lib-is-not-vendored
 #
 #   bash scripts/check-test.sh <tree>
@@ -62,6 +62,12 @@ new_root() {
     printf '#!/bin/sh\nprintf "%%s|%%s\\n" "$DECISIONS_GIT" "$*" >>%s\nexit "${FAKE_DECISIONS_RC:-0}"\n' "${C}/decisions.log" >"${B}/decisions-check"
     swap /srv/engineering-standards/scripts/decisions-check.sh "${B}/decisions-check" 1 \
         'the canonical decisions-check path is not in check.sh exactly once, so a real one would run'
+    swap /var/cache/orbit-gate-composer "${C}/composer-cache" 1 \
+        "the gate's Composer cache path is not in check.sh exactly once, so an overlay run would make the real one"
+    if grep -qF /var/cache/orbit-gate-composer "${R}/scripts/check.sh"; then
+        printf 'check-test.sh: REFUSED: the real Composer cache path is still in the copy of check.sh\n' >&2
+        exit 1
+    fi
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\nexit "${FAKE_UNZIP_RC:-0}"\n' "${C}/unzip.log" >"${B}/dockerfile-unzip-check"
     swap /srv/engineering-standards/scripts/dockerfile-unzip-check.sh "${B}/dockerfile-unzip-check" 1 \
         'the canonical dockerfile-unzip-check path is not in check.sh exactly once, so a real one would run'
@@ -392,7 +398,7 @@ for mode in dev overlay; do
     equals "9 and the ${mode} app container is fed the canonical vendor check on stdin" "$(cksum <"${C}/stdin.log" 2>/dev/null)" "${VENDOR_SCRIPT}"
 done
 equals '9 dev runs it in the stack it execs into' "$(grep -F 'sh -s vendor' "${C}/../vendor-dev/docker.log")" 'compose exec -T app sh -s vendor'
-INSTALL_AT="$(grep -nF 'composer install' "${C}/docker.log" | cut -d: -f1)"
+INSTALL_AT="$(grep -nF 'composer install' "${C}/docker.log" | tail -1 | cut -d: -f1)"
 VENDOR_AT="$(grep -nF 'sh -s vendor' "${C}/docker.log" | cut -d: -f1)"
 [ -n "${INSTALL_AT}" ] && [ -n "${VENDOR_AT}" ] && [ "${INSTALL_AT}" -lt "${VENDOR_AT}" ] \
     && pass '9 overlay runs it after composer install' || fail "9 overlay ran composer install at [${INSTALL_AT}] and the vendor check at [${VENDOR_AT}]"
@@ -536,6 +542,55 @@ ln -sfn /dev/zero "${N}/node_modules/.package-lock.sha256"
 run_check dev FAKE_NODE_DIR="${N}" FAKE_NPM_LOG="${C}/npm.log"
 equals '14 a stamp with no end is read to its bound: the gate passes' "${RC}" 0
 equals '14 after exactly one npm ci' "$(npm_cis)" 1
+
+# --- 16. only the scripts-free, plugins-free install mounts the Composer cache, which outlives the run (card 1897) --
+php_runs() { grep -F ':/var/www/html/vendor ' "${C}/docker.log" 2>/dev/null; }
+cached() { php_runs | grep -F -e /composer-cache -e COMPOSER_CACHE_DIR; }
+after_overlay() { sed 's#.*:/var/www/html/bootstrap/cache ##'; }
+t9_root cache-pass 0 stdout "${OK_REPORT}"
+PINNED='-e COMPOSER_VENDOR_DIR=/var/www/html/vendor -e COMPOSER_BIN_DIR=/var/www/html/vendor/bin '
+DOWNLOAD="-v ${C}/composer-cache:/composer-cache -e COMPOSER_CACHE_DIR=/composer-cache ${PINNED}app composer install --no-interaction --no-progress --no-scripts --no-plugins"
+run_check overlay
+equals '16 a passing overlay run exits 0' "${RC}" 0
+equals '16 exactly one PHP step mounts the cache or names COMPOSER_CACHE_DIR' "$(cached | wc -l)" 1
+equals '16 and it is the install that runs no script and no plugin' "$(cached | after_overlay)" "${DOWNLOAD}"
+contains '16 the download pins vendor-dir and bin-dir, so composer.json cannot aim them into the cache' "$(cached)" "${PINNED}app composer install"
+equals '16 which is the first composer install' "$(php_runs | grep -m1 -F 'composer install' | after_overlay)" "${DOWNLOAD}"
+equals '16 then the full install runs once without the cache' \
+    "$(php_runs | after_overlay | grep -cx 'app composer install --no-interaction --no-progress')" 1
+OTHERS=$(php_runs | grep -cvF -e /composer-cache -e COMPOSER_CACHE_DIR)
+[ "${OTHERS}" -ge 5 ] && pass "16 and ${OTHERS} other PHP steps carry neither" || fail "16 only ${OTHERS} PHP steps carry neither the mount nor the variable"
+equals '16 the cache is left in place, owned by the app user' "$(stat -c '%u:%g %a' "${C}/composer-cache" 2>/dev/null)" '115:119 755'
+: >"${C}/composer-cache/kept.zip"
+: >"${C}/docker.log"
+flock "${C}/composer-cache.lock" sh -c ': >"$1"; sleep 2; : >"$2"' _ "${C}/holding" "${C}/released" 9<&- &
+HOLDER=$!
+for _ in $(seq 50); do [ -e "${C}/holding" ] && break; sleep 0.1; done
+run_check overlay FAKE_PROBE="${C}/released"
+wait "${HOLDER}"
+equals '16 a second run passes' "${RC}" 0
+equals '16 and its download ran only after the gate holding the cache lock let go' \
+    "$(grep -F -- '--no-plugins' "${C}/released.log" | cut -d' ' -f1)" present
+equals '16 and it reuses the same cache path' "$(cached | after_overlay)" "${DOWNLOAD}"
+[ -e "${C}/composer-cache/kept.zip" ] && pass '16 what the first run cached survives the second' || fail '16 the gate emptied its Composer cache'
+
+t9_root cache-fail 0 stdout "${OK_REPORT}"
+run_check overlay FAKE_FAIL_ON='*composer install*' FAKE_FAIL_RC=7
+equals '16 a composer download that fails stops the gate with its rc' "${RC}" 7
+equals '16 and says in one line that nothing was tested' "$(grep -c 'nothing was tested' <<<"${OUT}")" 1
+contains '16 naming the likely cause' "${OUT}" \
+    'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc 7); nothing was tested.'
+equals '16 and records one red row' "$(ledger_rows)" "${ZEROS} ci 7"
+equals '16 and composer install ran once, not in a loop' "$(grep -c 'composer install' "${C}/docker.log")" 1
+absent '16 and no step after it runs' "${OUT}" 'No world-writable path under vendor/'
+
+t9_root cache-fail-full 0 stdout "${OK_REPORT}"
+run_check overlay FAKE_FAIL_ON='* app composer install --no-interaction --no-progress' FAKE_FAIL_RC=5
+equals '16 a full install that fails after the download stops the gate with its rc' "${RC}" 5
+contains '16 with the same line' "${OUT}" \
+    'check.sh: Composer could not download or install packages (GitHub rate limit or network, rc 5); nothing was tested.'
+equals '16 and records one red row' "$(ledger_rows)" "${ZEROS} ci 5"
+absent '16 and no step after it runs' "${OUT}" 'No world-writable path under vendor/'
 
 # --- 15. lib/gate/test-root.sh: one run at a time, a killed run's dir cleared, an open dir refused --
 TRP=/srv/worker-scratch/orbit-check-test/tr-parent

@@ -230,7 +230,7 @@ printf 'printf "fake worker %%s\\n" "$*"; exit 7\n' >"${SLOT}/scripts/lib/gate/d
 bash -- "${SLOT}/scripts/deploy-mutants.sh" --slot 3 "${SLOT}/runs"
 equals 'deploy-mutants.sh --slot exits 0 once its worker has run' "$?" 0
 equals 'and leaves the worker'"'"'s exit status in <n>.rc' "$(cat "${SLOT}/runs/3.rc" 2>&1)" 7
-equals 'and its output in <n>.out' "$(cat "${SLOT}/runs/3.out" 2>&1)" 'fake worker --worker 3'
+equals 'and its output in <n>.out, handed the case map beside it' "$(cat "${SLOT}/runs/3.out" 2>&1)" "fake worker --worker 3 ${SLOT}/runs/case-map"
 printf 'earlier\n' >"${SLOT}/runs/3.out"
 bash -- "${SLOT}/scripts/deploy-mutants.sh" --slot 3 "${SLOT}/runs"
 equals 'a slot whose <n>.rc already exists is refused' "$?" 1
