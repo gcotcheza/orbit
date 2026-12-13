@@ -8,10 +8,10 @@ is just "run that".
 
 **Where things stand as this is written:** `/var/www/orbit` is on `main` at
 `9ff72ee` with the whole stack up and answering on `127.0.0.1:3085`. The vhost is
-installed at `/etc/nginx/sites-available/flights-ghiecode` and is deliberately
-**not** symlinked into `sites-enabled`, so nothing is reachable from the internet
-yet. Nobody has looked at this app in a real browser. That last sentence is the
-honest headline of this document.
+now live: installed at `/etc/nginx/sites-available/flights-ghiecode` and enabled
+through its symlink in `sites-enabled`, so the app answers from the internet.
+When this list was first written nobody had looked at this app in a real browser,
+and that was the honest headline of this document.
 
 ---
 

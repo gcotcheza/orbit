@@ -1077,7 +1077,8 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-nginx/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'deploy/nginx moving says the host vhost is still a hand step' "${OUT}" \
     'HOST VHOST NEEDED, NOT RUN (deploy/nginx moved: deploy/nginx/flights-ghiecode.conf)'
-contains 'and names the two commands a person runs' "${OUT}" 'nginx -t, then systemctl reload nginx'
+contains 'and names the runbook row, copy step included' "${OUT}" \
+    'by hand, in order: nginx -t · copy the file · nginx -t · systemctl reload nginx only if both said syntax is ok'
 contains 'and DONE carries it, because one line mid-run is missable' "${OUT}" \
     'root-owned 0 verify backend-only vhost-needed'
 absent 'and the script never touches the host file itself' "$(logged compose.argv)" 'nginx'
