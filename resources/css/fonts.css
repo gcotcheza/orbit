@@ -5,7 +5,7 @@
    figures are tabular and even-width, which is what stops a price column from
    shimmering as fares update. Hanken Grotesk for body copy.
 
-   SELF-HOSTED, AND THAT IS NOT A PREFERENCE. deploy/nginx/flights-ghiecode.conf
+   SELF-HOSTED, AND THAT IS NOT A PREFERENCE. The sidecar's docker/web/nginx.conf
    sends `default-src 'self'` — a <link> to fonts.googleapis.com is blocked, and
    the app would silently fall back to a system sans on a phone. @fontsource
    ships the same files npm-side; Vite fingerprints them into public/build/ and

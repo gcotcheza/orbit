@@ -544,7 +544,7 @@ await_health() {
     say "HEALTH ${watched} healthy ${waited}s after the restart"
 }
 
-# The file nginx reads is /etc/nginx/sites-available/flights.ghiecode.io; no pull
+# The file nginx reads is /etc/nginx/sites-available/flights-ghiecode; no pull
 # touches it, so a moved deploy/nginx is a host step this script announces.
 vhost_notice() {
     local moved
@@ -557,7 +557,7 @@ vhost_notice() {
     moved=$(printf '%s' "$DEPLOY_GIT_OUT" | tr '\n' ' ')
     [ -n "$moved" ] || return 0
     VHOST_EXTRA=' vhost-needed'
-    say "HOST VHOST NEEDED, NOT RUN (deploy/nginx moved: ${moved% }) — by hand: nginx -t, then systemctl reload nginx"
+    say "HOST VHOST NEEDED, NOT RUN (deploy/nginx moved: ${moved% }) — by hand, in order: nginx -t · copy the file · nginx -t · systemctl reload nginx only if both said syntax is ok"
 }
 
 # Step 5 ran or it did not, so the job's own record decides the mode rather than a
