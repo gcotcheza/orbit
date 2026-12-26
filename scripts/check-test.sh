@@ -78,7 +78,7 @@ run_check() {
     local mode=$1 started
     shift
     started=$(date +%s)
-    OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME \
+    OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME -u DECISIONS_BASE_REF \
         PATH=/srv/worker-scratch/orbit-check-test/bin:/usr/sbin:/usr/bin:/bin GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
         FAKE_LOG="${C}/docker.log" FAKE_GIT_LOG="${C}/git.log" FAKE_SCRIPTS_LIST="${C}/scripts.list" \
         FAKE_MADE="${C}/made.log" FAKE_STDIN="${C}/stdin.log" FAKE_GIT_HEAD="${ZEROS}" "$@" \
@@ -328,6 +328,12 @@ run_check dev FAKE_DECISIONS_RC=1
 equals '7 a checker finding fails the gate' "${RC}" 1
 contains '7 after reaching the step' "${OUT}" "${FIRST_STEP}"
 absent '7 and stops it before ShellCheck' "${OUT}" 'ShellCheck (shell scripts)'
+
+new_root decisions-base-ref
+run_check dev DECISIONS_BASE_REF=HEAD
+equals '7 an exported DECISIONS_BASE_REF fails the gate' "${RC}" 1
+contains '7 and the refusal names it' "${OUT}" 'DECISIONS_BASE_REF is exported'
+equals '7 and the checker never runs' "$(cat "${C}/decisions.log" 2>/dev/null)" ''
 
 # --- 8. the overlay runner removes its own project's networks, and no one else's (card 1005) --
 NETS="printf '%s\n' net1 net2"
