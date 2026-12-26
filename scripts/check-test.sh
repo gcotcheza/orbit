@@ -71,6 +71,11 @@ new_root() {
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\nexit "${FAKE_UNZIP_RC:-0}"\n' "${C}/unzip.log" >"${B}/dockerfile-unzip-check"
     swap /srv/engineering-standards/scripts/dockerfile-unzip-check.sh "${B}/dockerfile-unzip-check" 1 \
         'the canonical dockerfile-unzip-check path is not in check.sh exactly once, so a real one would run'
+    # Every case, so a mutant that lets a run continue never starts a real host suite (pv-only ones included).
+    for step in $(cd "${R}/scripts" && grep -oE '"\$here/scripts/[a-z0-9-]+-(test|mutants)\.sh"' check.sh | sed 's#.*/##; s#"##' | sort -u); do
+        printf '#!/bin/sh\necho "%s: all checks passed"\n' "${step%.sh}" >"${R}/scripts/${step}"
+        chmod 755 "${R}/scripts/${step}"
+    done
 }
 
 # run_check <mode|-> [VAR=value...]: OUT, RC and SECONDS_TAKEN; - runs check.sh with no argument.
@@ -330,7 +335,7 @@ contains '7 after reaching the step' "${OUT}" "${FIRST_STEP}"
 absent '7 and stops it before ShellCheck' "${OUT}" 'ShellCheck (shell scripts)'
 
 new_root decisions-base-ref
-run_check dev DECISIONS_BASE_REF=HEAD
+run_check dev DECISIONS_BASE_REF=HEAD FAKE_FAIL_ON='*shellcheck*'
 equals '7 an exported DECISIONS_BASE_REF fails the gate' "${RC}" 1
 contains '7 and the refusal names it' "${OUT}" 'DECISIONS_BASE_REF is exported'
 equals '7 and the checker never runs' "$(cat "${C}/decisions.log" 2>/dev/null)" ''
