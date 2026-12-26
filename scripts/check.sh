@@ -233,6 +233,10 @@ node_step() {
 
 step 'Decisions (W7, decisions-check.sh)'
 # First because cheapest: a host read of the canonical clone, like the T9 step, and not vendored.
+[[ ! "$(declare -p DECISIONS_BASE_REF 2>/dev/null)" =~ ^declare\ -[a-zA-Z]*x ]] || {
+    printf 'check.sh: DECISIONS_BASE_REF is exported, so the W7 check would compare against it instead of origin/main. Unset it and run the gate again.\n' >&2
+    gate_fail 1
+}
 DECISIONS_GIT="$GIT" bash /srv/engineering-standards/scripts/decisions-check.sh "$here"
 
 step 'The test-scope declaration (scripts/test-scope-test.sh)'
