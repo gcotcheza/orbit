@@ -190,9 +190,9 @@ cannot draw a globe and render the flat fallback. The suite would pass, having
 tested the fallback.
 
 **The rule: assert correctness, never timing.** No spec measures a frame rate, a
-duration or an animation's progress. `waitForGlobe()` polls until the canvas has
-drawn something and gives it up to 60 seconds to do so; a slow box is a slow
-run, not a red one.
+duration or an animation's progress. `waitForGlobe()` gives the canvas up to 45
+seconds to mount, then polls up to 60 seconds until it has drawn something, and
+adds both waits to the test's own timeout; a slow box is a slow run, not a red one.
 
 ### Reading a WebGL canvas
 
@@ -765,7 +765,8 @@ one in what a wait actually proves:
 | `… is not a folder only root writes; refusing to keep the e2e env there` | the env folder in `/run/orbit-e2e` was swapped or re-owned during the run. Find out what did it before removing it. |
 | `EACCES … mkdir '/work/e2e/baselines'` | a root-owned file in the checkout. Repair it narrowly, the way the deploy runbook does: `find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' -exec chown orbit:orbit {} +`, then read the count back. |
 | `the e2e env is not mounted at ORBIT_E2E_ENV` | Playwright was run by hand; run `scripts/e2e.sh`, which generates and mounts it. |
-| the globe times out in `waitForGlobe` | the canvas never mounted within 45s (the watchlist call failed, or WebGL was unavailable), the earth texture 404'd, or `--enable-unsafe-swiftshader` stopped being accepted by a newer Chromium. Check `e2e/artifacts/report/index.html`. |
+| `the globe canvas never mounted` | in 45s the watchlist call failed, the globe.gl chunk did not load, or WebGL was refused (a newer Chromium no longer accepting `--enable-unsafe-swiftshader` looks like this). Check `e2e/artifacts/report/index.html`. |
+| `the globe canvas never drew anything but one flat colour` | the canvas mounted but drew no earth in 60s: usually the earth texture 404'd. Check `e2e/artifacts/report/index.html`. |
 | a baseline fails after a legitimate change | `scripts/e2e.sh -- --update-snapshots=changed`, then read `git diff --stat e2e/baselines` before committing. The `=changed` is not optional — see "Re-baseline deliberately". |
 | `429` on login | the 5/min throttle. Wait a minute; a full run only spends three attempts. |
 
