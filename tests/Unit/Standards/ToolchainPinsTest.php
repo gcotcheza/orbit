@@ -16,7 +16,7 @@ final class ToolchainPinsTest extends TestCase
 {
     /** Each pinned Composer release => the PluginInterface::PLUGIN_API_VERSION it writes into composer.lock. */
     private const COMPOSER_PLUGIN_API = [
-        '2.11.3' => '2.11.0',
+        '2.11.4' => '2.11.0',
     ];
 
     #[Test]

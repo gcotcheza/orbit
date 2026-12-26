@@ -50,7 +50,7 @@ RUN set -eux; \
     rm -rf /tmp/pear
 
 # decision: composer-is-pinned-by-version
-COPY --from=composer:2.11.3@sha256:7300b1d7254fa3d1db0d6b30f006f7898fc768f28db6720607cb66e59566032f /usr/bin/composer /usr/bin/composer
+COPY --from=composer:2.11.4@sha256:72b7358043c66f61f85234610172b9878ba503d9a88c208a9cf7875cb3d9381c /usr/bin/composer /usr/bin/composer
 
 # BusyBox unzip restores a zip's stored 0777 whatever the umask; ZipArchive does not.
 # docs/DECISIONS.md, composer-extracts-with-ziparchive-not-unzip
