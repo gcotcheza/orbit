@@ -2,7 +2,7 @@
 
 `/var/www/orbit` · https://flights.ghiecode.io · compose project `orbit` · user `orbit` (115:119) · nginx on 127.0.0.1:3085 only
 
-**Merging to `main` does not deploy:** nothing ships until this is run. Reasons: the-deploy-runbook-keeps-commands-not-reasons.
+**A merge to `main` deploys by itself** (deploy-on-merge runs `scripts/deploy.sh --from-main`). Run this by hand only when that refused the merge, or for a rescue. Reasons: the-deploy-runbook-keeps-commands-not-reasons, deploy-on-merge-judge.
 
 ## Before you run it
 
