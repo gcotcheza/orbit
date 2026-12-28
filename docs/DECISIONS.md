@@ -517,7 +517,7 @@ Card 1320, 2026-11-27. `scripts/deploy-mutants.sh`, `scripts/deploy-test.sh` and
 ### the-stock-images-are-built-to-their-package-floors
 Card 1414 (S8), 2026-11-28. The stock `nginx:1.31.9-alpine` shipped libxml2 2.13.9-r2 (seven HIGH CVEs). No upstream tag carried the fixed release (`nginx:1.31.10-alpine` has libxml2 r3), while the Alpine 3.24 repository does, so `web` is now a thin build: `docker/web/Dockerfile` starts from that tag pinned by digest and `apk add --upgrade`s libxml2, brotli-libs, curl and libcurl at card 1263's floors. Its tags follow the app image's: `orbit/web:latest` in `docker-compose.yml`, `orbit/web:ci` in `docker-compose.ci.yml`, `orbit/web:e2e` in `docker-compose.e2e.yml` (T9). nginx.conf stays a read-only mount, so a config change still needs only the restart every deploy does.
 
-Postgres stays on the stock `postgres:18.6-alpine`, which carries the same libxml2 and older brotli-libs and libcurl, until card 1418: a built postgres image moves whenever its Dockerfile does, and a deploy would then recreate the database container, which needs its own review.
+Postgres stays on the stock `postgres:18.7-alpine`, which carries the same libxml2 and older brotli-libs and libcurl, until card 1418: a built postgres image moves whenever its Dockerfile does, and a deploy would then recreate the database container, which needs its own review.
 
 The deploy builds web: step 4.5 now runs when `docker/app`, `docker/web` or `docker-compose.yml` moved and builds web with the three PHP services; web is already recreated after them. `scripts/e2e.sh` builds web with app, because compose builds a missing image and never a stale one.
 
