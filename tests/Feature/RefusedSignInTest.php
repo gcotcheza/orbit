@@ -28,10 +28,10 @@ final class RefusedSignInTest extends TestCase
     private const TRIES_A_MINUTE = 20;
 
     /** Every form a guest can send, with its named limit. */
-    private const GUEST_FORMS = ['login' => 'login'];
+    private const GUEST_FORMS = ['POST login' => 'login'];
 
     /** Laravel's own route; it asks for a signed link, which no middleware shows. */
-    private const SIGNED_UPLOAD = 'storage/{path}';
+    private const SIGNED_UPLOAD = 'PUT storage/{path}';
 
     #[Test]
     public function a_refused_form_leaves_its_messages_and_nothing_typed_in_the_session(): void
@@ -114,9 +114,9 @@ final class RefusedSignInTest extends TestCase
         $writes = $this->guestWrites();
         $this->assertEqualsCanonicalizing([...array_keys(self::GUEST_FORMS), self::SIGNED_UPLOAD], array_keys($writes));
 
-        foreach (self::GUEST_FORMS as $uri => $limit) {
+        foreach (self::GUEST_FORMS as $form => $limit) {
             $wanted = [RefuseLargeGuestForm::class, ThrottleRequests::class.':'.$limit];
-            $this->assertSame($wanted, array_values(array_filter($writes[$uri], fn (mixed $one): bool => in_array($one, $wanted, true))), $uri);
+            $this->assertSame($wanted, array_values(array_filter($writes[$form], fn (mixed $one): bool => in_array($one, $wanted, true))), $form);
         }
     }
 
@@ -167,7 +167,7 @@ final class RefusedSignInTest extends TestCase
         $this->put('/storage/file.txt?upload=1')->assertForbidden();
     }
 
-    /** @return array<string, list<mixed>> The middleware of every write that asks for no sign-in and no token, by address. */
+    /** @return array<string, list<mixed>> The middleware of every write that asks for no sign-in and no token, by method and address. */
     private function guestWrites(): array
     {
         $writes = [];
@@ -178,7 +178,7 @@ final class RefusedSignInTest extends TestCase
                 && in_array(explode(':', $one)[0], [Authenticate::class, HorizonToken::class], true));
 
             if (array_diff($route->methods(), ['GET', 'HEAD', 'OPTIONS']) !== [] && $asksWhoYouAre === []) {
-                $writes[$route->uri()] = $middleware;
+                $writes[implode('|', $route->methods()).' '.$route->getDomain().$route->uri()] = $middleware;
             }
         }
 

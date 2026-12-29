@@ -12,7 +12,7 @@ use Illuminate\Session\Middleware\StartSession as FrameworkStartSession;
 final class StartSession extends FrameworkStartSession
 {
     /** Longer than any address this app makes itself. */
-    public const LONGEST_ADDRESS = 500;
+    private const LONGEST_ADDRESS = 500;
 
     private const AFTER_SIGN_IN = 'url.intended';
 
