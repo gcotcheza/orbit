@@ -468,7 +468,7 @@ in.
 | --- | --- |
 | `auth.setup.js` | signs in once and saves the session for everything else |
 | `login.spec.js` | wrong password → an error on the form; right password → the globe; a sign-out that cannot reach the server says so and stays signed in, one that can ends the session; the login baseline |
-| `globe.spec.js` | the earth actually draws; the caption and card agree; a rail chip flies; the KeepAlive survives a tab switch |
+| `globe.spec.js` | the earth actually draws; the caption and card agree; a rail chip flies; the KeepAlive survives a tab switch; a globe that never appears fails by its own name |
 | `detail.spec.js` | card → detail hand-off; price, gauge sweep, chart path, Skyscanner deep-link shape; an unknown code; the leaving dialog — its sentence, its keyboard, and the second tab it really opens |
 | `calendar.spec.js` | >20 priced cells with *different* heat colours; a day opens its sheet, which a keyboard enters, cannot Tab out of, and leaves by Escape back onto the day; a route chip redraws the month; the leaving dialog over that sheet, and one Escape closing only the question |
 | `watchlist.spec.js` | pause → the server agrees on a second page load; a paused route leaves the tour; add/remove; Undo puts a paused route back paused; refused input |

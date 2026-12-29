@@ -303,3 +303,14 @@ test('the globe survives a tab switch and back — the KeepAlive contract', asyn
 
     expect(sample.distinctColours, 'the globe came back blank after a tab switch').toBeGreaterThan(200)
 })
+
+test('a globe that never appears fails by its own name', async ({ browserConsole, page }) => {
+    browserConsole.allow(/Failed to load resource/, /Could not load the watchlist/)
+    await page.route('**/api/watchlist', (route) => route.abort())
+
+    await page.goto('/')
+    await expect(page.getByText('Nothing to orbit right now')).toBeVisible()
+
+    // Short, because the screen has already settled without a globe.
+    await expect(waitForGlobe(page, { mountTimeout: 2_000 })).rejects.toThrow('the globe canvas never mounted')
+})

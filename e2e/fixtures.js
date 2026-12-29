@@ -168,12 +168,12 @@ export async function sampleCanvas(page, canvas) {
  * Wait until the globe's canvas has actually drawn an earth — the element is
  * not the evidence (docs/E2E.md "SwiftShader, and what may therefore be asserted").
  */
-export async function waitForGlobe(page) {
+export async function waitForGlobe(page, { mountTimeout = 45_000 } = {}) {
     const canvas = page.locator('.stage__globe canvas')
     // The canvas mounts only after the watchlist call, the globe.gl chunk and a software WebGL
     // context; the test gets both waits (45s + 60s) on top of its own budget, so each fails by name.
     test.info().setTimeout(test.info().timeout + 105_000)
-    await expect(canvas, 'the globe canvas never mounted').toBeVisible({ timeout: 45_000 })
+    await expect(canvas, 'the globe canvas never mounted').toBeVisible({ timeout: mountTimeout })
 
     await expect
         .poll(async () => (await sampleCanvas(page, canvas)).variedFraction, {
