@@ -11,6 +11,7 @@ use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\DiscoveryController;
 use App\Http\Controllers\RuleParseController;
 use App\Http\Controllers\WatchlistController;
+use App\Http\Middleware\RefuseLargeGuestForm;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\DestinationController;
 use App\Http\Controllers\Auth\PasswordController;
@@ -29,9 +30,9 @@ use App\Http\Controllers\Auth\CurrentUserController;
  */
 Route::view('/login', 'app')->name('login');
 
-Route::middleware('guest')->group(function (): void {
+Route::middleware(['guest', RefuseLargeGuestForm::class])->group(function (): void {
     /*
-     * Throttled by email+IP — the whole brute-force surface. Answers JSON, not a redirect: a 302
+     * Throttled by email+IP and by connection. Answers JSON, not a redirect: a 302
      * would be followed by fetch() and read as a 200.
      */
     Route::post('/login', [LoginController::class, 'store'])

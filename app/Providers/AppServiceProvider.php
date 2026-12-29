@@ -26,6 +26,7 @@ use Illuminate\Support\Facades\RateLimiter;
 use App\Domain\Discovery\RelativeLanePolicy;
 use App\Application\Ports\PriceStatsProvider;
 use App\Application\Ports\ReturnTripProvider;
+use Symfony\Component\HttpFoundation\IpUtils;
 use App\Application\Ports\OriginSweepProvider;
 use App\Infrastructure\Nlp\RegexRuleTextParser;
 use App\Infrastructure\Notify\MailDealNotifier;
@@ -375,11 +376,21 @@ final class AppServiceProvider extends ServiceProvider
         Event::listen(NotificationSent::class, MarkAlertsDelivered::class);
 
         /*
-         * Keyed on email AND ip: either alone leaves the other attack free. 5/min, because one
-         * account makes this the whole brute-force surface.
+         * 5/min on email AND ip, because one account makes this the whole brute-force surface;
+         * 20/min on the connection (an IPv6 /64 is one), whatever the form carries.
          */
-        RateLimiter::for('login', fn (Request $request): Limit => Limit::perMinute(5)
-            ->by(mb_strtolower((string) $request->input('email')).'|'.$request->ip()));
+        RateLimiter::for('login', static function (Request $request): array {
+            $email = $request->input('email');
+            $ip = (string) $request->ip();
+
+            /** @var list<Limit> $limits */
+            $limits = [
+                Limit::perMinute(5)->by('pair|'.mb_strtolower(is_string($email) ? $email : '').'|'.$ip),
+                Limit::perMinute(20)->by('network|'.IpUtils::anonymize($ip, 0, 8)),
+            ];
+
+            return $limits;
+        });
 
         /*
          * Same 5/min as login: `current_password` makes this the cheapest way to brute-force an

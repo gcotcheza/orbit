@@ -4,6 +4,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Foundation\Application;
 use App\Http\Middleware\AuthenticateSession;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
@@ -64,4 +65,14 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        // Laravel's own redirect keeps the typed input in the session; no page here reads it back.
+        $exceptions->render(function (ValidationException $exception, Request $request) {
+            if ($exception->response !== null || $request->is('api/*') || $request->expectsJson()) {
+                return null;
+            }
+
+            return redirect($exception->redirectTo ?? url()->previous())
+                ->withErrors($exception->errors(), $exception->errorBag);
+        });
     })->create();
