@@ -7,10 +7,15 @@ namespace Tests\Feature;
 use Tests\TestCase;
 use App\Models\User;
 use Illuminate\Testing\TestResponse;
+use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Auth\Middleware\Authenticate;
+use App\Http\Middleware\RefuseLargeGuestForm;
 use Symfony\Component\HttpFoundation\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Routing\Middleware\ThrottleRequests;
+use Laravel\Horizon\Http\Middleware\Authenticate as HorizonToken;
 
 final class RefusedSignInTest extends TestCase
 {
@@ -19,6 +24,12 @@ final class RefusedSignInTest extends TestCase
     private const MARKER = 'typed-by-the-visitor';
 
     private const TRIES_A_MINUTE = 20;
+
+    /** Every form a guest can send, with its named limit. */
+    private const GUEST_FORMS = ['login' => 'login'];
+
+    /** Laravel's own route; it asks for a signed link, which no middleware shows. */
+    private const SIGNED_UPLOAD = 'storage/{path}';
 
     #[Test]
     public function a_refused_form_leaves_its_messages_and_nothing_typed_in_the_session(): void
@@ -93,6 +104,42 @@ final class RefusedSignInTest extends TestCase
     {
         $this->call('POST', '/login', server: ['CONTENT_LENGTH' => '16384'])->assertRedirect();
         $this->call('POST', '/login', server: ['CONTENT_LENGTH' => '16385'])->assertStatus(413);
+    }
+
+    #[Test]
+    public function every_write_a_guest_can_reach_is_named_here_and_has_its_limits(): void
+    {
+        $writes = $this->guestWrites();
+        $this->assertEqualsCanonicalizing([...array_keys(self::GUEST_FORMS), self::SIGNED_UPLOAD], array_keys($writes));
+
+        foreach (self::GUEST_FORMS as $uri => $limit) {
+            $this->assertContains(ThrottleRequests::class.':'.$limit, $writes[$uri], $uri);
+            $this->assertContains(RefuseLargeGuestForm::class, $writes[$uri], $uri);
+        }
+    }
+
+    #[Test]
+    public function an_upload_without_a_signature_is_refused(): void
+    {
+        $this->put('/storage/file.txt?upload=1')->assertForbidden();
+    }
+
+    /** @return array<string, list<mixed>> The middleware of every write that asks for no sign-in and no token, by address. */
+    private function guestWrites(): array
+    {
+        $writes = [];
+
+        foreach (Route::getRoutes()->getRoutes() as $route) {
+            $middleware = array_values(Route::gatherRouteMiddleware($route));
+            $asksWhoYouAre = array_filter($middleware, fn (mixed $one): bool => is_string($one)
+                && in_array(explode(':', $one)[0], [Authenticate::class, HorizonToken::class], true));
+
+            if (array_diff($route->methods(), ['GET', 'HEAD', 'OPTIONS']) !== [] && $asksWhoYouAre === []) {
+                $writes[$route->uri()] = $middleware;
+            }
+        }
+
+        return $writes;
     }
 
     /** @return TestResponse<Response> */
