@@ -6,12 +6,14 @@ namespace Tests\Feature;
 
 use Tests\TestCase;
 use App\Models\User;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Testing\TestResponse;
 use Illuminate\Support\Facades\Route;
 use PHPUnit\Framework\Attributes\Test;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Auth\Middleware\Authenticate;
 use App\Http\Middleware\RefuseLargeGuestForm;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Symfony\Component\HttpFoundation\Response;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -113,9 +115,50 @@ final class RefusedSignInTest extends TestCase
         $this->assertEqualsCanonicalizing([...array_keys(self::GUEST_FORMS), self::SIGNED_UPLOAD], array_keys($writes));
 
         foreach (self::GUEST_FORMS as $uri => $limit) {
-            $this->assertContains(ThrottleRequests::class.':'.$limit, $writes[$uri], $uri);
-            $this->assertContains(RefuseLargeGuestForm::class, $writes[$uri], $uri);
+            $wanted = [RefuseLargeGuestForm::class, ThrottleRequests::class.':'.$limit];
+            $this->assertSame($wanted, array_values(array_filter($writes[$uri], fn (mixed $one): bool => in_array($one, $wanted, true))), $uri);
         }
+    }
+
+    #[Test]
+    public function a_long_address_of_an_opened_page_is_not_kept(): void
+    {
+        foreach (['/login', '/', '/no-such-page', '/sanctum/csrf-cookie'] as $page) {
+            $this->get($page.'?'.self::MARKER.'='.str_repeat('a', 6000));
+            $stored = serialize(session()->all());
+            $this->assertStringNotContainsString(self::MARKER, $stored, $page);
+            $this->assertLessThan(1000, strlen($stored), $page);
+        }
+    }
+
+    #[Test]
+    public function a_long_address_for_after_the_sign_in_is_dropped_and_an_ordinary_one_stays(): void
+    {
+        $this->withSession(['url.intended' => 'http://localhost/'.str_repeat('a', 500)])->get('/login')->assertSessionMissing('url.intended');
+        $this->withSession(['url.intended' => 'http://localhost/deals'])->get('/login')->assertSessionHas('url.intended');
+    }
+
+    #[Test]
+    public function a_refusal_without_a_referer_goes_back_to_the_sign_in(): void
+    {
+        $this->post('/login', ['email' => 'someone@orbit.test'])->assertRedirect('/login')->assertSessionHasErrors('password');
+    }
+
+    /** @return array<string, array{mixed}> */
+    public static function oddFields(): array
+    {
+        return ['a list' => [['a', 'list']], 'not UTF-8' => ["\xff@orbit.test"], 'a NUL' => ["a\0b@orbit.test"]];
+    }
+
+    #[Test]
+    #[DataProvider('oddFields')]
+    public function a_field_that_is_not_proper_text_is_refused_without_an_error_in_the_log(mixed $odd): void
+    {
+        $log = Log::spy();
+
+        $this->post('/login', ['email' => $odd, 'password' => $odd])->assertRedirect('/login')->assertSessionHasErrors('email');
+
+        $log->shouldNotHaveReceived('error');
     }
 
     #[Test]
