@@ -289,8 +289,7 @@ test('only one suggestion list is open at a time', async ({ page }) => {
 })
 
 test('a code Orbit has no airport for is refused, beside the boxes', async ({ page, browserConsole }) => {
-    // The one waived app-level console.error in the suite — Search.vue's
-    // `add` both shows and logs the refusal deliberately (docs/BUSINESS-LOGIC.md §36).
+    // Search.vue's `add` both shows and logs the refusal deliberately (docs/BUSINESS-LOGIC.md §36).
     browserConsole.allow(/Could not add a route/, /Failed to load resource.*422/)
 
     await page.goto('/search')

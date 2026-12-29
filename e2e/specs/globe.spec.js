@@ -305,7 +305,7 @@ test('the globe survives a tab switch and back — the KeepAlive contract', asyn
 })
 
 test('a globe that never appears fails by its own name', async ({ browserConsole, page }) => {
-    browserConsole.allow(/Failed to load resource/, /Could not load the watchlist/)
+    browserConsole.allow(/Failed to load resource: net::ERR_FAILED/, /Could not load the watchlist/)
     await page.route('**/api/watchlist', (route) => route.abort())
 
     await page.goto('/')

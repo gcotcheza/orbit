@@ -244,7 +244,10 @@ at a time, next to the assertion that makes it true:
 | `auth.setup`, `login` | `401` | a guest's `/api/me` boot probe is *supposed* to be a 401 (`routes/web.php`) |
 | `login` | `422` | a refused password |
 | `detail` | `404` | asking for a route that is not tracked |
-| `watchlist` | `422`, `Could not add a route` | the only waived **app-level** `console.error` in the suite: `Watchlist.vue` writes the refusal into the form *and* logs it, and the test is about the refusal |
+| `search` | `422`, `Could not add a route` | `Search.vue` shows the refusal beside the boxes *and* logs it, and the test is about the refusal |
+| `globe`, `watchlist` | the aborted request, `Could not load the watchlist` | the spec aborts the watchlist call on purpose, and the store logs the failure |
+| `login` | the aborted request, `Could not sign out` | the spec aborts the sign-out on purpose |
+| `layout-screens` | the aborted request, `Could not look this route up` | the spec aborts the lookup so that it creates no route |
 
 ---
 
