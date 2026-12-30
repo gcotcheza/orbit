@@ -1191,6 +1191,20 @@ pin_unknown 'an export naming no redis' redis sha256:pinned-redis nothing
 cf_case_end
 fi # redis-unnamed
 
+if cf_case_wanted gone-and-off-pin; then
+fixture gone-and-off-pin
+GONE=postgres
+OFF_PIN=redis
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/gone-and-off-pin/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/gone-and-off-pin/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+contains 'with one database gone and the other off its pin, the RED word is last on DONE' "${OUT}" \
+    ' verify backend-only redis-not-on-its-pin RED postgres-pin-unknown log '
+equals "and root's record holds the RED word alone" "$(recorded | tail -n 1 | sed 's/^.*\.log//')" ' RED postgres-pin-unknown'
+cf_case_end
+fi # gone-and-off-pin
+
 # --- the bases a rebuild uses are pulled before STEP 1, logged, and never needed after it ---
 pulls() { logged docker.argv | grep '^pull '; }
 PIN_PULLS=$'pull postgres:1.2.3@sha256:pg-pin\npull redis:4.5.6@sha256:redis-pin'
@@ -1374,7 +1388,7 @@ contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollbac
 equals 'a rescue that rebuilds cannot recreate a database either' "$(ups_and_runs)" "${UPS_45}"
 equals 'nor can the runbook rollback, by the ups it names' \
     "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}" | sed 's/^ *//' | grep -E '^docker compose .* up ' | tr '\n' '|')" \
-    'docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler|docker compose -f docker-compose.yml up -d --no-deps --force-recreate web|'
+    'docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler || exit 1|docker compose -f docker-compose.yml up -d --no-deps --force-recreate web|'
 cf_case_end
 fi # base-by-hand
 

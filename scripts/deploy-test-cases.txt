@@ -48,6 +48,7 @@ postgres-gone
 redis-gone
 postgres-unnamed
 redis-unnamed
+gone-and-off-pin
 base-pull
 base-pull-fails
 base-arg

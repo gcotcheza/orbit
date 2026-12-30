@@ -41,7 +41,8 @@
 #     docs/DECISIONS.md, redis-runs-as-2999-and-its-volume-is-handed-over.
 #
 # Usage:
-#   docker compose up -d --build
+#   docker compose up -d --build                    # a fresh box alone: it can recreate the databases
+#     (on a box with data: .claude/commands/postgres-step.md and redis-step.md)
 #   docker compose exec app php artisan migrate     # already non-root: see above
 #   docker compose --profile build run --rm assets  # build the front end
 # =============================================================================

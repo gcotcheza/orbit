@@ -2,13 +2,13 @@
 
 `/var/www/orbit` · https://flights.ghiecode.io · compose project `orbit` · user `orbit` (115:119) · nginx on 127.0.0.1:3085 only
 
-**Merging to `main` deploys by itself** (deploy-on-merge); this page is the deploy by hand. Reasons: the-deploy-runbook-keeps-commands-not-reasons.
+**Merging to `main` deploys by itself** (deploy-on-merge); this page is the deploy by hand.
 
 ## Before you run it
 
 1. Ghie merged the pull request.
 2. The ledger holds every green row `GATED` owes the commit `RESOLVED` names.
-3. Run as root, from any directory.
+3. Run as root.
 
 ## The one command
 
@@ -34,11 +34,11 @@ Gate only that sha, then re-run `fleet-deploy orbit <PR#>`. `docs/DEVELOPMENT.md
 
 ## What it prints
 
-One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
+Full log: `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
 
 | line | means |
 |---|---|
-| `LOCK … held` | one deploy at a time; `another deploy holds …` refuses |
+| `LOCK … held` | `another deploy holds …` refuses |
 | `RESOLVED #N head … merge … trees identical` | the head is gated |
 | `RESOLVED #N merge … is origin/main and its tree is not head …'s` | the merge is gated |
 | `CLASSIFIED code` / `LANDED docs-only …` | a landing ends the run |
@@ -51,7 +51,7 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
 | `HOST VHOST NEEDED, NOT RUN …` | by hand: `docs/GO-LIVE.md`, "The vhost, later". From deploy-on-merge: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
-| `DONE … <db>-not-on-its-pin` / `RED <db>-pin-unknown` | no failure, move it by hand: [postgres](postgres-step.md), [redis](redis-step.md) / is it up? Then its page |
+| `DONE … <db>-not-on-its-pin` / `RED <db>-pin-unknown` | no failure, move it by hand: [postgres](postgres-step.md), [redis](redis-step.md) / one side was unreadable. A missing one fails earlier (Postgres at `migrate`, Redis by `VERIFY`); no rollback brings it back, its page does |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
@@ -182,19 +182,18 @@ The count must print `0`. Record the rollback: the first block, then, only if it
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**. If `docker/` or `docker-compose.yml` moved:
+It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then, if `docker/` or `docker-compose.yml` moved, rebuild:
 
 ```bash
-( set -e
-cd /var/www/orbit
+( cd /var/www/orbit || exit 1
 export COMPOSE_ENV_FILES=/etc/fleet/app-env/orbit.env
-docker compose -f docker-compose.yml build --pull=false app horizon scheduler web
-docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler
+docker compose -f docker-compose.yml build --pull=false app horizon scheduler web || exit 1
+docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler || exit 1
 docker compose -f docker-compose.yml up -d --no-deps --force-recreate web
 )
 ```
 
-Then assets, `build:retain`, `view:clear`, the drain, the four restarts, the `verify.sh` blocks. Before reverting a database pin: its page's way back.
+Then assets, `build:retain`, `view:clear`, the drain, the four restarts, the `verify.sh` blocks. Before reverting #191: the way back on both database pages.
 
 **The revert PR, from a root-owned private clone, never this tree:**
 

@@ -604,7 +604,7 @@ verify_pin() { # postgres|redis
     runs=$("$DOCKER" inspect -f '{{.Image}}' "$($COMPOSE ps -q "$1" 2>/dev/null | head -1)" 2>/dev/null)
     if [ -z "$runs" ] || [ -z "$pin" ]; then
         say "RED: PIN UNKNOWN $1: it runs [${runs:-unknown}], docker-compose.yml names [${pin:-nothing}]; is its container up?"
-        EXTRA_DONE="$EXTRA_DONE RED $1-pin-unknown"
+        PIN_RED="$PIN_RED RED $1-pin-unknown"
     elif [ "$runs" = "$wants" ]; then
         say "VERIFY $1 runs its pin $pin"
     else
@@ -739,8 +739,11 @@ under_lock() {
     vhost_notice
     verify
     EXTRA_DONE="root-owned $ROOTED verify $VERIFY_MODE$VHOST_EXTRA"
+    PIN_RED=''
     verify_pin postgres
     verify_pin redis
+    # finish records each word from the first RED on as red, so the RED words go last.
+    EXTRA_DONE="$EXTRA_DONE$PIN_RED"
     finish "$MERGE_SHA"
 }
 

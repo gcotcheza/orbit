@@ -9,8 +9,11 @@ words above each block.
 merge that moves the redis `image:`, wait for DONE, then run the move block.
 (decision: databases-move-by-hand)
 
-**Never go back with a plain revert PR: it takes the `--no-deps` flags away too, and its own
-deploy would replace the database. The way back by hand, below, comes first.**
+**Never revert #191, the change that brought the `--no-deps` flags, before the way back by hand,
+below, is done.** The revert takes the flags away, so its own deploy replaces Redis with no copy.
+Even after the way back that deploy recreates the container, on the old version, because the
+image is named differently. Reverting only a later pin keeps the flags and leaves Redis where it
+runs.
 
 ## Before you start
 
@@ -37,8 +40,9 @@ Postgres. With `CACHE_STORE` and `QUEUE_CONNECTION` both redis, as `.env.example
 
 **8.10.2 is not proven to start on files 8.10.5 has rewritten** (redis #16110). So the block
 stops Redis, copies its data to a folder of its own in `/var/backups`, and only then recreates
-it. That copy is the way back. An `up` typed by hand without `--no-deps` and `--no-recreate`
-can recreate Redis with no copy.
+it. That copy is the way back. It holds `appendonlydir` and `dump.rdb`, not the `set-aside-<time>`
+folders an earlier way back left in the volume. An `up` typed by hand without `--no-deps` and
+`--no-recreate` can recreate Redis with no copy.
 
 Redis must be running. The block stops if Redis already runs the pin as uid 2999, and says
 "redis moved" once it does. Its own `up … redis` line carries no `--no-deps`, on purpose:
@@ -61,7 +65,7 @@ mistake, not an attacker.
   HAVE="$(docker inspect -f '{{.Image}}' "$(docker compose -p orbit -f docker-compose.yml ps -q redis)")"
   OLD="$(docker image inspect -f '{{index .RepoDigests 0}}' "$HAVE")"
   VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$(docker compose -p orbit -f docker-compose.yml ps -q redis)")"
-  RUNS_AS="$(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 | tr -d '[:space:]')"
+  RUNS_AS="$(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 </dev/null | tr -d '[:space:]')"
   [ -n "$WANT" ] && [ -n "$HAVE" ] && [ -n "$RUNS_AS" ] && [ -n "$VOLUME" ] && [[ "$OLD" =~ ^redis@sha256:[0-9a-f]{64}$ ]] || { echo "STOP: cannot read the pinned image '$WANT', the running image '$HAVE' ('$OLD'), its uid '$RUNS_AS' or its volume '$VOLUME'; is redis running?"; exit 1; }
   [ "$HAVE $RUNS_AS" != "$WANT 2999" ] || { echo "STOP: redis already runs $PINREF as uid 2999"; exit 1; }
   DIR="/var/backups/orbit-redis-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -69,15 +73,15 @@ mistake, not an attacker.
   printf 'services:\n  redis:\n    image: %s\n' "$OLD" >"${DIR:?}/old-image.yml" || { echo "STOP: cannot write $DIR/old-image.yml"; exit 1; }
   echo "old image: $OLD; for the way back: DIR=$DIR"
   docker compose -p orbit -f docker-compose.yml stop horizon scheduler redis || { docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate redis horizon scheduler; echo "STOP: could not stop horizon, scheduler and redis; the three were asked to start again, see docker compose ps"; exit 1; }
-  { docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/data:ro "$OLD" -c 'tar -C /data -cf - .' </dev/null >"${DIR:?}/data.tar" && tar -tf "${DIR:?}/data.tar" ./appendonlydir/appendonly.aof.manifest >/dev/null; } || { docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate redis horizon scheduler; echo "STOP: the copy failed, what there is stands in $DIR; the old redis, horizon and scheduler were asked to start again, see docker compose ps"; exit 1; }
+  { docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/data:ro "$OLD" -c 'cd /data || exit 1; set -- ./appendonlydir; [ ! -e ./dump.rdb ] || set -- "$@" ./dump.rdb; tar -cf - "$@"' </dev/null >"${DIR:?}/data.tar" && tar -tf "${DIR:?}/data.tar" ./appendonlydir/appendonly.aof.manifest >/dev/null; } || { docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate redis horizon scheduler; echo "STOP: the copy failed, what there is stands in $DIR; the old redis, horizon and scheduler were asked to start again, see docker compose ps"; exit 1; }
   echo "redis's data copied to $DIR; recreating redis"
   docker compose -p orbit -f docker-compose.yml up -d --wait --wait-timeout 120 redis
   RC=$?
   docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate horizon scheduler || { echo "STOP: horizon or scheduler did not start (redis: exit $RC); see docker compose ps; copy kept in $DIR"; exit 1; }
   [ "$RC" = 0 ] || { echo "STOP: redis did not come back healthy; horizon and scheduler were started; the way back is the last block with DIR=$DIR"; exit 1; }
   NOW="$(docker inspect -f '{{.Image}}' "$(docker compose -p orbit -f docker-compose.yml ps -q redis)")"
-  RUNS_AS="$(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 | tr -d '[:space:]')"
-  VERSION="$(docker compose -p orbit -f docker-compose.yml exec -T redis redis-server --version | sed -n 's/.* v=\([0-9.]*\) .*/\1/p')"
+  RUNS_AS="$(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 </dev/null | tr -d '[:space:]')"
+  VERSION="$(docker compose -p orbit -f docker-compose.yml exec -T redis redis-server --version </dev/null | sed -n 's/.* v=\([0-9.]*\) .*/\1/p')"
   [ "$NOW" = "$WANT" ] && [ "$RUNS_AS" = 2999 ] && [[ "$PINREF" == "redis:$VERSION-alpine@"* ]] || { echo "STOP: redis runs image '$NOW' version '$VERSION' as uid '$RUNS_AS', expected $PINREF as 2999; horizon and scheduler run; copy kept in $DIR"; exit 1; }
   echo "redis moved from $OLD to $PINREF, version $VERSION, uid $RUNS_AS; way back: DIR=$DIR"
   echo "once the site is verified: rm -- '$DIR/data.tar' '$DIR/old-image.yml' && rmdir -- '$DIR'"
@@ -97,6 +101,8 @@ with "redis already runs"; if Redis is not healthy, use the way back.
   export COMPOSE_ENV_FILES=/etc/fleet/app-env/orbit.env
   exec 8>>/root/personal-vps-deploys/orbit.lock && flock -n 8 || { echo "STOP: a deploy or another block holds the lock, or the lock cannot be opened; nothing was touched"; exit 1; }
   cd /var/www/orbit || exit 1
+  [ ! -e docker-compose.override.yml ] && [ ! -e docker-compose.override.yaml ] || { echo "STOP: a compose override file exists; redis, horizon and scheduler were left as they are"; exit 1; }
+  git-as orbit -C /var/www/orbit -c core.useReplaceRefs=false diff --quiet HEAD -- docker-compose.yml || { echo "STOP: docker-compose.yml is not the committed one; redis, horizon and scheduler were left as they are"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --wait --wait-timeout 120 --no-deps --no-recreate redis || { echo "STOP: redis is not healthy; horizon and scheduler were left as they are"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate horizon scheduler || { echo "STOP: horizon or scheduler did not start; redis runs"; exit 1; }
   echo "redis, horizon and scheduler were started again"
@@ -105,10 +111,14 @@ with "redis already runs"; if Redis is not healthy, use the way back.
 
 ## No Redis container at all
 
-DONE then says `RED redis-pin-unknown`, and a deploy does not make one. This block does, on the
-pinned image, after `redis-data-owner` has handed the files over. **It makes no copy, so there is
-no way back from it.** It refuses while a Redis container exists, stopped or not: a stopped one is
-started by the block above.
+A deploy does not make one, and rolling back does not bring it back. The deploy fails where it
+first needs Redis: as `STEPS 1-10 FAILED`, as a `HEALTH` line saying the battery was not run, or at
+the latest as `VERIFY FAILED` with `redis is not (healthy)` in the log. `RED redis-pin-unknown` on
+DONE is the fallback after a green battery: the check could not read the running image or the pin.
+
+This block makes the container, on the pinned image, after `redis-data-owner` has handed the files
+over. **It makes no copy, so there is no way back from it.** It refuses while a Redis container
+exists, stopped or not: a stopped one is started by the block above.
 
 **Never run; not for production before one trial.**
 
@@ -117,11 +127,13 @@ started by the block above.
   export COMPOSE_ENV_FILES=/etc/fleet/app-env/orbit.env
   exec 8>>/root/personal-vps-deploys/orbit.lock && flock -n 8 || { echo "STOP: a deploy or another block holds the lock, or the lock cannot be opened; nothing was touched"; exit 1; }
   cd /var/www/orbit || exit 1
+  [ ! -e docker-compose.override.yml ] && [ ! -e docker-compose.override.yaml ] || { echo "STOP: a compose override file exists; nothing was touched"; exit 1; }
+  git-as orbit -C /var/www/orbit -c core.useReplaceRefs=false diff --quiet HEAD -- docker-compose.yml || { echo "STOP: docker-compose.yml is not the committed one; nothing was touched"; exit 1; }
   FOUND="$(docker compose -p orbit -f docker-compose.yml ps -aq redis)" || { echo "STOP: cannot read which containers exist"; exit 1; }
   [ -z "$FOUND" ] || { echo "STOP: a redis container exists; this block would replace it with no copy"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --wait --wait-timeout 120 redis || { echo "STOP: redis did not come up healthy; horizon and scheduler were left as they are"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate horizon scheduler || { echo "STOP: horizon or scheduler did not start; redis runs"; exit 1; }
-  echo "redis was made on the pinned image, uid $(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1); no copy was made"
+  echo "redis was made on the pinned image, uid $(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 </dev/null); no copy was made"
 )
 ```
 
@@ -161,6 +173,6 @@ forward again. Run this before a rollback to a commit without this page, not aft
   [ "$RC" = 0 ] || { echo "STOP: redis did not come back healthy on $OLD; horizon and scheduler were started"; exit 1; }
   NOW="$(docker inspect -f '{{.Image}}' "$(docker compose -p orbit -f docker-compose.yml ps -q redis)")"
   [ -n "$NOW" ] && [ "$NOW" = "$(docker image inspect -f '{{.Id}}' "$OLD")" ] || { echo "STOP: redis runs image '$NOW', not $OLD"; exit 1; }
-  echo "redis is back on $OLD with the data of $DIR, uid $(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1)"
+  echo "redis is back on $OLD with the data of $DIR, uid $(docker compose -p orbit -f docker-compose.yml exec -T redis stat -c %u /proc/1 </dev/null)"
 )
 ```
