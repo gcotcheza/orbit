@@ -411,8 +411,10 @@ step=4.5
 if moved $IMAGE_INPUTS; then
     echo "@@STEP 4.5 RAN: docker/app, docker/web or docker-compose.yml moved"
     $COMPOSE build --pull=false app horizon scheduler web
-    $COMPOSE up -d app horizon scheduler
-    $COMPOSE up -d --force-recreate web
+    # Without --no-deps an up also recreates a changed database, with no copy.
+    # docs/DECISIONS.md, no-deploy-recreates-a-database
+    $COMPOSE up -d --no-deps app horizon scheduler
+    $COMPOSE up -d --no-deps --force-recreate web
 fi
 step=5
 if moved $FRONT_END; then
