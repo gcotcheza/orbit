@@ -171,8 +171,10 @@ before a rollback to a commit without this page, not after.
 It moves the data directory `18/docker` aside inside the volume, as `set-aside-<time>/data`, and
 deletes nothing. That name does not end in `/docker` because the image may refuse to set up a new
 database when it finds an old one under such a path; that is not proven. Each run sets aside what it
-finds, so after a second run **the first folder holds the newer data**. Delete each, by name, once
-the site is verified and nothing in it is needed.
+finds. So after a second run: **if the site ran since the run before, the newest data is in the
+newest folder; if it did not, it is in the folder the first of those runs made.** If the site ran on
+the restored dump in between, each of the two can hold data the other lacks. Delete each, by name,
+once the site is verified and nothing in it is needed.
 
 The block waits until Postgres answers on `127.0.0.1`: during first-time setup it answers on its
 socket alone, so `--wait` may report healthy too early.
@@ -201,7 +203,7 @@ socket alone, so `--wait` may report healthy too early.
   docker compose -p orbit -f docker-compose.yml stop -t 120 app horizon scheduler postgres || { echo "STOP: could not stop app, horizon, scheduler and postgres; no file was moved; see docker compose ps, then run this block again"; exit 1; }
   ASIDE="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql "$OLD" -euc 'aside="/var/lib/postgresql/set-aside-$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -m 700 "${aside:?}"; [ ! -e /var/lib/postgresql/18/docker ] || mv /var/lib/postgresql/18/docker "${aside:?}/data"; echo "${aside:?}"' </dev/null)" || { echo "STOP: the data directory was not set aside; app, horizon, scheduler and postgres stand still; run this block again"; exit 1; }
   KEPT="the newer data is in $ASIDE; the last block on this page puts it back"
-  [ -z "$EARLIER" ] || KEPT="$ASIDE holds what this run found, if anything; earlier folders with data: $EARLIER; the first one made since the move of $DIR holds the newer data, and the last block on this page puts one back"
+  [ -z "$EARLIER" ] || KEPT="$ASIDE holds what this run found, if anything; earlier folders with data: $EARLIER; if the site ran since the last run of this block, the newest data is in $ASIDE, if it did not, in the folder the first of those runs made; the last block on this page puts one back"
   echo "in the volume $VOLUME: $KEPT; starting $OLD on an empty directory"
   docker compose -p orbit -f docker-compose.yml -f "$DIR/old-image.yml" up -d --no-deps -t 120 --wait --wait-timeout 180 postgres || { echo "STOP: $OLD did not come up healthy on an empty directory; app, horizon and scheduler stand still; $KEPT"; exit 1; }
   for _ in $(seq 1 60); do docker compose -p orbit -f docker-compose.yml exec -T postgres pg_isready -q -h 127.0.0.1 </dev/null && break; sleep 2; done
