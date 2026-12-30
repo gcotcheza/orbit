@@ -71,14 +71,22 @@ new_root() {
     printf '#!/bin/sh\nprintf "%%s\\n" "$*" >>%s\nexit "${FAKE_UNZIP_RC:-0}"\n' "${C}/unzip.log" >"${B}/dockerfile-unzip-check"
     swap /srv/engineering-standards/scripts/dockerfile-unzip-check.sh "${B}/dockerfile-unzip-check" 1 \
         'the canonical dockerfile-unzip-check path is not in check.sh exactly once, so a real one would run'
+    # Every script check.sh names is a stub but the wrappers in KEEP_REAL, so no mutant can start a real host suite.
+    for step in $(cd "${R}/scripts" && grep -oE 'scripts/[a-z0-9-]+\.sh' check.sh | sed 's#.*/##' | sort -u); do
+        case " check.sh ${KEEP_REAL} " in *" ${step} "*) continue ;; esac
+        [ -f "${R}/scripts/${step}" ] || continue
+        printf '#!/bin/sh\necho "%s: all checks passed"\n' "${step%.sh}" >"${R}/scripts/${step}"
+        chmod 755 "${R}/scripts/${step}"
+    done
 }
+KEEP_REAL='guard-lint.sh stock-image-floors.sh'
 
 # run_check <mode|-> [VAR=value...]: OUT, RC and SECONDS_TAKEN; - runs check.sh with no argument.
 run_check() {
     local mode=$1 started
     shift
     started=$(date +%s)
-    OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME \
+    OUT="$(cd "${R}" && env -u CI_GIT -u FAKE_GIT_FILES -u GATE_RECORDED -u GATE_SUITE_PASSED -u COMPOSE_PROJECT_NAME -u DECISIONS_BASE_REF \
         PATH=/srv/worker-scratch/orbit-check-test/bin:/usr/sbin:/usr/bin:/bin GATE_LEDGER="${C}/ledger" ORBIT_GATE_LOG=- \
         FAKE_LOG="${C}/docker.log" FAKE_GIT_LOG="${C}/git.log" FAKE_SCRIPTS_LIST="${C}/scripts.list" \
         FAKE_MADE="${C}/made.log" FAKE_STDIN="${C}/stdin.log" FAKE_GIT_HEAD="${ZEROS}" "$@" \
@@ -94,6 +102,15 @@ swap() {
     [ "${n}" -eq "$3" ] || fail "$4 (found ${n}, expected $3)"
     sed -i "s#$(printf '%s' "$1" | sed 's/[#.[*^$]/\\&/g')#$2#g" "${R}/scripts/check.sh"
 }
+
+# --- 0. a top-level script check.sh names, in any spelling, is stubbed or listed in KEEP_REAL --------
+new_root stubs
+for path in "${R}"/scripts/*.sh; do
+    name="${path##*/}"
+    case " check.sh ${KEEP_REAL} " in *" ${name} "*) continue ;; esac
+    grep -qF -- "${name}" "${R}/scripts/check.sh" || continue
+    equals "0 ${name}, which check.sh names, is a stub here" "$(sed -n 2p "${path}")" "echo \"${name%.sh}: all checks passed\""
+done
 
 # --- 1. the secrets step lists the tree through CI_GIT --------------------------------------
 SEAM_CALLS="rev-parse HEAD"$'\n'"ls-files -z --cached -- scripts"$'\n'"ls-files -z --cached --others --exclude-standard"$'\n'"rev-parse HEAD"
@@ -328,6 +345,16 @@ run_check dev FAKE_DECISIONS_RC=1
 equals '7 a checker finding fails the gate' "${RC}" 1
 contains '7 after reaching the step' "${OUT}" "${FIRST_STEP}"
 absent '7 and stops it before ShellCheck' "${OUT}" 'ShellCheck (shell scripts)'
+
+new_root decisions-base-ref
+run_check dev DECISIONS_BASE_REF=HEAD FAKE_FAIL_ON='*shellcheck*'
+refused_red '7 an exported DECISIONS_BASE_REF' 'DECISIONS_BASE_REF is exported'
+equals '7 and the checker never runs' "$(cat "${C}/decisions.log" 2>/dev/null)" ''
+
+new_root decisions-base-ref-empty
+run_check dev DECISIONS_BASE_REF= FAKE_FAIL_ON='*shellcheck*'
+refused_red '7 an exported but empty DECISIONS_BASE_REF' 'DECISIONS_BASE_REF is exported'
+equals '7 and the checker never runs either' "$(cat "${C}/decisions.log" 2>/dev/null)" ''
 
 # --- 8. the overlay runner removes its own project's networks, and no one else's (card 1005) --
 NETS="printf '%s\n' net1 net2"

@@ -193,9 +193,9 @@ cannot draw a globe and render the flat fallback. The suite would pass, having
 tested the fallback.
 
 **The rule: assert correctness, never timing.** No spec measures a frame rate, a
-duration or an animation's progress. `waitForGlobe()` polls until the canvas has
-drawn something and gives it up to 60 seconds to do so; a slow box is a slow
-run, not a red one.
+duration or an animation's progress. `waitForGlobe()` gives the canvas up to 45
+seconds to mount, then polls up to 60 seconds until it has drawn something, and
+adds both waits to the test's own timeout; a slow box is a slow run, not a red one.
 
 ### Reading a WebGL canvas
 
@@ -244,7 +244,10 @@ at a time, next to the assertion that makes it true:
 | `auth.setup`, `login` | `401` | a guest's `/api/me` boot probe is *supposed* to be a 401 (`routes/web.php`) |
 | `login` | `422` | a refused password |
 | `detail` | `404` | asking for a route that is not tracked |
-| `watchlist` | `422`, `Could not add a route` | the only waived **app-level** `console.error` in the suite: `Watchlist.vue` writes the refusal into the form *and* logs it, and the test is about the refusal |
+| `search` | `422`, `Could not add a route` | `Search.vue` shows the refusal beside the boxes *and* logs it, and the test is about the refusal |
+| `globe`, `watchlist` | the aborted request, `Could not load the watchlist` | the spec aborts the watchlist call on purpose, and the store logs the failure |
+| `login` | the aborted request, `Could not sign out` | the spec aborts the sign-out on purpose |
+| `layout-screens` | the aborted request, `Could not look this route up` | the spec aborts the lookup so that it creates no route |
 
 ---
 
@@ -468,7 +471,7 @@ in.
 | --- | --- |
 | `auth.setup.js` | signs in once and saves the session for everything else |
 | `login.spec.js` | wrong password → an error on the form; right password → the globe; a sign-out that cannot reach the server says so and stays signed in, one that can ends the session; the login baseline |
-| `globe.spec.js` | the earth actually draws; the caption and card agree; a rail chip flies; the KeepAlive survives a tab switch |
+| `globe.spec.js` | the earth actually draws; the caption and card agree; a rail chip flies; the KeepAlive survives a tab switch; a globe that never appears fails by its own name |
 | `detail.spec.js` | card → detail hand-off; price, gauge sweep, chart path, Skyscanner deep-link shape; an unknown code; the leaving dialog — its sentence, its keyboard, and the second tab it really opens |
 | `calendar.spec.js` | >20 priced cells with *different* heat colours; a day opens its sheet, which a keyboard enters, cannot Tab out of, and leaves by Escape back onto the day; a route chip redraws the month; the leaving dialog over that sheet, and one Escape closing only the question |
 | `watchlist.spec.js` | pause → the server agrees on a second page load; a paused route leaves the tour; add/remove; Undo puts a paused route back paused; refused input |
@@ -778,7 +781,8 @@ one in what a wait actually proves:
 | `… is not a folder only root writes; refusing to keep the e2e env there` | the env folder in `/run/orbit-e2e` was swapped or re-owned during the run. Find out what did it before removing it. |
 | `EACCES … mkdir '/work/e2e/baselines'` | a root-owned file in the checkout. Repair it narrowly, the way the deploy runbook does: `find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' -exec chown orbit:orbit {} +`, then read the count back. |
 | `the e2e env is not mounted at ORBIT_E2E_ENV` | Playwright was run by hand; run `scripts/e2e.sh`, which generates and mounts it. |
-| the globe times out in `waitForGlobe` | the earth texture 404'd, or `--enable-unsafe-swiftshader` stopped being accepted by a newer Chromium. Check `e2e/artifacts/report/index.html`. |
+| `the globe canvas never mounted` | in 45s the watchlist call failed, the globe.gl chunk did not load, or WebGL was refused (a newer Chromium no longer accepting `--enable-unsafe-swiftshader` looks like this). Check `e2e/artifacts/report/index.html`. |
+| `the globe canvas never drew anything but one flat colour` | the canvas mounted but drew no earth in 60s: usually the earth texture 404'd. Check `e2e/artifacts/report/index.html`. |
 | a baseline fails after a legitimate change | `scripts/e2e.sh -- --update-snapshots=changed`, then read `git diff --stat e2e/baselines` before committing. The `=changed` is not optional — see "Re-baseline deliberately". |
 | `429` on login | the 5/min throttle. Wait a minute; a full run only spends three attempts. |
 
