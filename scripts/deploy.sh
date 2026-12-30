@@ -332,11 +332,15 @@ FRONT_END="resources/ package.json package-lock.json .npmrc vite.config.js publi
 # What STEP 4.5 rebuilds the images for; pull_bases asks the same question before STEP 1.
 IMAGE_INPUTS='docker/app docker/web docker-compose.yml'
 
-# A rebuild's referenced images (FROM, COPY --from, RUN --mount from=) are pulled and logged
-# before STEP 1; --gated-by-hand never pulls. docs/DECISIONS.md, fresh-base-deploy
+pin_of() { # postgres|redis, from root's export of the merge's compose file
+    sed -n "s/^ *image: \($1:[^ ]*\)\$/\1/p" "${FLEET_COMPOSE_LIB%/*}/../../../compose/docker-compose.yml" | sort -u
+}
+
+# A rebuild's referenced images (FROM, COPY --from, RUN --mount from=) and both database pins are pulled
+# before STEP 1; --gated-by-hand never pulls. docs/DECISIONS.md, fresh-base-deploy, databases-move-by-hand
 pull_bases() {
     local bc f img out digest bases=''
-    if [ "$BY_HAND" -eq 1 ]; then say 'BASES not pulled: --gated-by-hand is the rescue route and never needs the registry'; return 0; fi
+    if [ "$BY_HAND" -eq 1 ]; then say 'BASES not pulled: --gated-by-hand is the rescue route and pulls nothing here'; return 0; fi
     # shellcheck disable=SC2086
     deploy_git_or_refuse $GIT diff --name-only "$BEFORE" "$MERGE_SHA" -- $IMAGE_INPUTS \
         || refuse "cannot read whether $IMAGE_INPUTS moved in $BEFORE..$MERGE_SHA, so no base was pulled and nothing moved."
@@ -353,6 +357,13 @@ pull_bases() {
             k == "RUN" { for (i = 2; $i ~ /^--/; i++) if (sub(/^--mount=/, "", $i)) { n = split($i, o, ","); for (j = 1; j <= n; j++) if (sub(/^from=/, "", o[j])) ref(o[j]) } }
             function ref(r) { if (!(tolower(r) in stage) && r !~ /^[0-9]+$/) print r }' "$f") && [ -n "$out" ] \
             || refuse "the Dockerfile $f names no base, so nothing moved."
+        bases+=$out$'\n'
+    done
+    for f in postgres redis; do
+        out=$(pin_of "$f")
+        case $out in
+            *$'\n'*|'') refuse "the exported docker-compose.yml does not name one $f image, so nothing moved." ;;
+        esac
         bases+=$out$'\n'
     done
     while IFS= read -r img; do
@@ -411,8 +422,8 @@ step=4.5
 if moved $IMAGE_INPUTS; then
     echo "@@STEP 4.5 RAN: docker/app, docker/web or docker-compose.yml moved"
     $COMPOSE build --pull=false app horizon scheduler web
-    $COMPOSE up -d app horizon scheduler
-    $COMPOSE up -d --force-recreate web
+    $COMPOSE up -d --no-deps app horizon scheduler
+    $COMPOSE up -d --no-deps --force-recreate web
 fi
 step=5
 if moved $FRONT_END; then
@@ -584,6 +595,24 @@ verify() {
     ROOTED=$(rooted_count)
 }
 
+# Every `up` here carries --no-deps, or it would recreate a moved database; a pin nobody has put
+# live yet is said on DONE instead. docs/DECISIONS.md, databases-move-by-hand
+verify_pin() { # postgres|redis
+    local pin wants runs
+    pin=$(pin_of "$1")
+    wants=$("$DOCKER" image inspect -f '{{.Id}}' "$pin" 2>/dev/null)
+    runs=$("$DOCKER" inspect -f '{{.Image}}' "$($COMPOSE ps -q "$1" 2>/dev/null | head -1)" 2>/dev/null)
+    if [ -z "$runs" ] || [ -z "$pin" ]; then
+        say "RED: PIN UNKNOWN $1: it runs [${runs:-unknown}], docker-compose.yml names [${pin:-nothing}]; is its container up?"
+        EXTRA_DONE="$EXTRA_DONE RED $1-pin-unknown"
+    elif [ "$runs" = "$wants" ]; then
+        say "VERIFY $1 runs its pin $pin"
+    else
+        say "NOT ON ITS PIN $1: it runs [$runs], docker-compose.yml names [$pin]; no deploy moves it, see .claude/commands/$1-step.md"
+        EXTRA_DONE="$EXTRA_DONE $1-not-on-its-pin"
+    fi
+}
+
 main() {
     PR=''
     BY_HAND=0
@@ -710,6 +739,8 @@ under_lock() {
     vhost_notice
     verify
     EXTRA_DONE="root-owned $ROOTED verify $VERIFY_MODE$VHOST_EXTRA"
+    verify_pin postgres
+    verify_pin redis
     finish "$MERGE_SHA"
 }
 

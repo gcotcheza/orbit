@@ -19,6 +19,24 @@ final class ToolchainPinsTest extends TestCase
         '2.11.4' => '2.11.0',
     ];
 
+    /** How often each compose file names a database's image; production's redis has a one-shot beside it. */
+    private const DATABASE_IMAGES = [
+        'postgres' => [
+            'docker-compose.yml'                                => 1,
+            'docker-compose.ci.yml'                             => 0,
+            'docker-compose.e2e.yml'                            => 1,
+            'docker-compose.e2e-lane.yml'                       => 0,
+            'scripts/tests/fixtures/e2e-compose/privileged.yml' => 1,
+        ],
+        'redis' => [
+            'docker-compose.yml'                                => 2,
+            'docker-compose.ci.yml'                             => 0,
+            'docker-compose.e2e.yml'                            => 1,
+            'docker-compose.e2e-lane.yml'                       => 0,
+            'scripts/tests/fixtures/e2e-compose/privileged.yml' => 1,
+        ],
+    ];
+
     #[Test]
     public function the_playwright_driver_matches_the_browser_image(): void
     {
@@ -63,6 +81,41 @@ final class ToolchainPinsTest extends TestCase
                 "The browser gate runs a different {$image} than docker-compose.yml pins, so it "
                 .'tests a runtime production does not have.'
             );
+        }
+    }
+
+    /** A tag can be pushed again, so the digest says which build runs. docs/DECISIONS.md, databases-move-by-hand */
+    #[Test]
+    public function every_compose_file_runs_one_build_of_each_database(): void
+    {
+        $onDisk = array_map(basename(...), glob(dirname(__DIR__, 3).'/docker-compose*.yml') ?: []);
+        $onDisk[] = 'scripts/tests/fixtures/e2e-compose/privileged.yml';
+
+        foreach (self::DATABASE_IMAGES as $database => $copies) {
+            $this->assertEqualsCanonicalizing(
+                array_keys($copies),
+                $onDisk,
+                "A compose file was added or removed: say in DATABASE_IMAGES how often it names {$database}."
+            );
+            $builds = [];
+
+            foreach ($copies as $file => $times) {
+                $images = array_column(Yaml::parse($this->read($file))['services'] ?? [], 'image');
+                $named = preg_grep('/(^|\/)'.$database.'(?![\w.\/-])/', $images) ?: [];
+
+                $this->assertCount($times, $named, "{$file} should name the {$database} image {$times} time(s).");
+                array_push($builds, ...array_values($named));
+            }
+
+            foreach ($builds as $build) {
+                $this->assertMatchesRegularExpression(
+                    '/^'.$database.':\d+(\.\d+)+-alpine@sha256:[0-9a-f]{64}$/',
+                    $build,
+                    "{$build} is not {$database}:<exact version>-alpine@sha256:<digest>."
+                );
+            }
+
+            $this->assertCount(1, array_unique($builds), "The compose files run more than one {$database}: ".implode(', ', $builds));
         }
     }
 

@@ -2,7 +2,7 @@
 
 `/var/www/orbit` · https://flights.ghiecode.io · compose project `orbit` · user `orbit` (115:119) · nginx on 127.0.0.1:3085 only
 
-**Merging to `main` does not deploy:** nothing ships until this is run. Reasons: the-deploy-runbook-keeps-commands-not-reasons.
+**Merging to `main` deploys by itself** (deploy-on-merge); this page is the deploy by hand. Reasons: the-deploy-runbook-keeps-commands-not-reasons.
 
 ## Before you run it
 
@@ -49,8 +49,9 @@ One line per phase; full log in `/root/personal-vps-deploys/orbit/<utc>-pr<N>.lo
 | `STEPS 1-10 ok in one heavy-work job` | steps that ran |
 | `HEALTH … healthy …` | `HEALTH TIMEOUT`: landed, battery **not** run, not a rollback |
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
-| `HOST VHOST NEEDED, NOT RUN …` | by hand: `docs/GO-LIVE.md`, "The vhost, later" (root's mirror, `.prev`, undo). From deploy-on-merge: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
+| `HOST VHOST NEEDED, NOT RUN …` | by hand: `docs/GO-LIVE.md`, "The vhost, later". From deploy-on-merge: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
+| `DONE … <db>-not-on-its-pin` / `RED <db>-pin-unknown` | no failure, move it by hand: [postgres](postgres-step.md), [redis](redis-step.md) / is it up? Then its page |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |
@@ -133,10 +134,10 @@ AUTH_XSRF=$(printf '%s' "$AUTHED" | sed -n 's/.*XSRF-TOKEN=\([^;]*\).*/\1/p' | p
 rm -f "${HDR:?}" "${OUT:?}"
 [ "$LOGIN" = 200 ] || { printf 'login answered %s, not 200: stopping\n' "$LOGIN"; exit 1; }
 
-# PAUSE — AMS-LIS stops being polled from this moment.
+# PAUSE
 curl -s -o /dev/null -w '%{http_code}\n' --connect-timeout 5 --max-time 15 -X PATCH -H "$H" -H "Cookie: $AUTHED" -H "X-XSRF-TOKEN: $AUTH_XSRF" -H 'Accept: application/json' -H 'Content-Type: application/json' -d '{"active":false}' "$B/api/watchlist/AMS-LIS"
 
-# RESTORE — and then prove it, rather than trusting the 200.
+# RESTORE
 curl -s -o /dev/null -w '%{http_code}\n' --connect-timeout 5 --max-time 15 -X PATCH -H "$H" -H "Cookie: $AUTHED" -H "X-XSRF-TOKEN: $AUTH_XSRF" -H 'Accept: application/json' -H 'Content-Type: application/json' -d '{"active":true}' "$B/api/watchlist/AMS-LIS"
 
 curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accept: application/json' "$B/api/watchlist" | python3 -c 'import sys,json;print([r["active"] for r in json.load(sys.stdin)["data"] if r["code"]=="AMS-LIS"])'
@@ -152,8 +153,8 @@ curl -s --connect-timeout 5 --max-time 15 -H "$H" -H "Cookie: $AUTHED" -H 'Accep
 **On disk:**
 
 ```bash
-WAS=   # the sha DONE printed as `was`; the reset below refuses while this is empty
-git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5   # confirm what is live
+WAS=   # DONE's `was` sha
+git-as orbit -C /var/www/orbit --no-optional-locks log --oneline -5
 git-as orbit -C /var/www/orbit reset --hard "${WAS:?set WAS to the sha DONE printed as was}" && find /var/www/orbit -user root -not -path '/var/www/orbit/.claude/*' | wc -l
 ```
 
@@ -181,17 +182,27 @@ The count must print `0`. Record the rollback: the first block, then, only if it
 )
 ```
 
-It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**: step 4.5's
-`build --pull=false` and recreate if `docker/` or `docker-compose.yml` moved, assets, `build:retain`, `view:clear`, the drain,
-the four restarts, the `verify.sh` blocks.
+It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**. If `docker/` or `docker-compose.yml` moved:
+
+```bash
+( set -e
+cd /var/www/orbit
+export COMPOSE_ENV_FILES=/etc/fleet/app-env/orbit.env
+docker compose -f docker-compose.yml build --pull=false app horizon scheduler web
+docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler
+docker compose -f docker-compose.yml up -d --no-deps --force-recreate web
+)
+```
+
+Then assets, `build:retain`, `view:clear`, the drain, the four restarts, the `verify.sh` blocks. Before reverting a database pin: its page's way back.
 
 **The revert PR, from a root-owned private clone, never this tree:**
 
 ```bash
 git clone git@github.com:gcotcheza/orbit.git /srv/worker-scratch/orbit-revert
 cd /srv/worker-scratch/orbit-revert
-git switch -c revert/<sha>                             # the clone is on main; a PR needs its own head
-git revert -m 1 --no-edit <sha>                        # -m 1 = keep main's side
+git switch -c revert/<sha>
+git revert -m 1 --no-edit <sha>
 git push -u origin revert/<sha>
 gh pr create --draft --fill --base main --head revert/<sha>
 ```

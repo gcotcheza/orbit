@@ -240,7 +240,7 @@ services:
   # --- Postgres 18 ----------------------------------------------------------
   # No published host port: reachable only on the private compose network.
   postgres:
-    image: postgres:18.7-alpine
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     restart: unless-stopped
     # no-new-privileges only. NOT cap_drop: ALL — the official entrypoint starts
     # as root and drops to `postgres`, which needs CHOWN/SETUID/SETGID/
@@ -268,10 +268,10 @@ services:
   # any container on the network can read the cache and push jobs onto the
   # queue. `--requirepass` is the one line that closes that.
   #
-  # One-shot: hands /data to redis's uid before redis starts, every `up`.
+  # One-shot: hands /data to redis's uid before an `up` starts redis; `--no-deps` skips it.
   # docs/DECISIONS.md redis-runs-as-2999-and-its-volume-is-handed-over
   redis-data-owner:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.5-alpine@sha256:2a58d42216369bf49c5054fd0c6dd01586c1805f84af3ec93a3bcb88f8d119cd
     user: '0:0'
     security_opt: ['no-new-privileges:true']
     command: ['chown', '-R', '2999:2999', '/data']
@@ -279,7 +279,7 @@ services:
       - 'orbit-redis:/data'
 
   redis:
-    image: redis:8.10.2-alpine
+    image: redis:8.10.5-alpine@sha256:2a58d42216369bf49c5054fd0c6dd01586c1805f84af3ec93a3bcb88f8d119cd
     restart: unless-stopped
     depends_on:
       redis-data-owner:

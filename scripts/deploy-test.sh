@@ -141,7 +141,9 @@ write_checkout() {
     printf '<svg/>\n' >"${ROOT}/public/icons/pin.svg"
     printf '{"name":"orbit"}\n' >"${ROOT}/package.json"
     printf 'audit=false\n' >"${ROOT}/.npmrc"
-    printf 'name: orbit\n' >"${ROOT}/docker-compose.yml"
+    printf '%s\n' 'name: orbit' 'services:' '  postgres:' '    image: postgres:1.2.3@sha256:pg-pin' \
+        '  redis-data-owner:' '    image: redis:4.5.6@sha256:redis-pin' \
+        '  redis:' '    image: redis:4.5.6@sha256:redis-pin' >"${ROOT}/docker-compose.yml"
     # Like the real checkout: public/build is the build's OUTPUT and .gitignore holds
     # it, which is why the front-end pathspec needs no exclusion for it.
     printf '/public/build\n' >"${ROOT}/.gitignore"
@@ -317,6 +319,8 @@ deploy_env() {
         FAKE_COMPOSE_FAIL="${COMPOSE_FAIL:-}" \
         FAKE_PULL_FAIL="${PULL_FAIL:-}" \
         FAKE_PULL_HANG="${PULL_HANG:-}" \
+        FAKE_GONE="${GONE:-}" \
+        FAKE_OFF_PIN="${OFF_PIN:-}" \
         DEPLOY_PULL_TIMEOUT="${PULL_TIMEOUT:-300}" \
         FAKE_CURL_CODE="${CURL_CODE:-200}" \
         FAKE_EDGE_CODE="${EDGE_CODE:-200}" \
@@ -384,6 +388,8 @@ deploy_done() {
     COMPOSE_FAIL=''
     PULL_FAIL=''
     PULL_HANG=''
+    GONE=''
+    OFF_PIN=''
     PULL_TIMEOUT=''
     CURL_CODE=''
     EDGE_CODE=''
@@ -912,6 +918,9 @@ equals 'composer runs before migrate when the lockfile moved' \
 cf_case_end
 fi # moved-composer
 
+# --- no deploy and no rollback recreates a database. docs/DECISIONS.md, databases-move-by-hand ---
+ups_and_runs() { logged compose.argv | grep -E '(^| )(up|run) ' | tr '\n' '|'; }
+UPS_45='up -d --no-deps app horizon scheduler|up -d --no-deps --force-recreate web|'
 if cf_case_wanted moved-docker; then
 fixture moved-docker docker
 deploy_ready
@@ -920,8 +929,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-docker/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "docker moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
+equals 'and with images built, no up or run can recreate a database' "$(ups_and_runs)" "${UPS_45}"
 cf_case_end
 fi # moved-docker
 
@@ -933,8 +943,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-compose/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "compose moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
+equals 'and with images built, no up or run can recreate a database' "$(ups_and_runs)" "${UPS_45}"
 cf_case_end
 fi # moved-compose
 
@@ -946,8 +957,9 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-webimage/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "webimage moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
+equals 'and with images built, no up or run can recreate a database' "$(ups_and_runs)" "${UPS_45}"
 cf_case_end
 fi # moved-webimage
 
@@ -959,12 +971,13 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-docker-order/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'docker/app moving rebuilds the image' "${OUT}" 'conditional steps ran: 4.5'
 contains 'and the three containers on that image are recreated, never restarted alone' \
-    "$(logged compose.argv)" 'up -d app horizon scheduler'
+    "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
 contains 'and web is recreated after them, because nginx resolves app once at start' \
-    "$(logged compose.argv)" 'up -d --force-recreate web'
+    "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
 equals 'the images are built before anything is recreated' \
     "$(logged compose.argv | grep -E '^(build|up -d)' | tr '\n' '|')" \
-    'build --pull=false app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
+    'build --pull=false app horizon scheduler web|up -d --no-deps app horizon scheduler|up -d --no-deps --force-recreate web|'
+equals 'and with images built, no up or run can recreate a database' "$(ups_and_runs)" "${UPS_45}"
 cf_case_end
 fi # moved-docker-order
 
@@ -975,6 +988,7 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/moved-frontend/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/moved-frontend/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "frontend moving builds the assets" "${OUT}" 'conditional steps ran: 5 7'
+equals 'the ups and runs of a deploy that builds the front end alone' "$(ups_and_runs)" '--profile build run --rm assets|'
 contains 'and the build is the profile-gated task' "$(logged compose.argv)" '--profile build run --rm assets'
 equals 'and build:retain follows the build and precedes the restart' \
     "$(logged compose.argv | grep -E 'assets$|build:retain|^restart' | tr '\n' '|')" \
@@ -1092,20 +1106,104 @@ contains 'the restart still happens, because the code moved' "$(logged compose.a
     'restart app horizon scheduler web'
 equals 'a deploy that builds no image pulls no base' "$(logged docker.argv | grep '^pull ')" ''
 contains 'and says why' "${OUT}" 'BASES not pulled: STEP 4.5 builds no image in this deploy'
+equals 'and a deploy in which nothing moved ups and runs nothing' "$(ups_and_runs)" ''
+contains 'a postgres on its pin is a VERIFY line' "${OUT}" 'VERIFY postgres runs its pin postgres:1.2.3@sha256:pg-pin'
+contains 'a redis on its pin is a VERIFY line' "${OUT}" 'VERIFY redis runs its pin redis:4.5.6@sha256:redis-pin'
+contains 'and with both on their pins DONE ends at the verify mode' "${OUT}" ' verify backend-only log '
 cf_case_end
 fi # moved-nothing
 
+# --- a database that is not on its pin, or cannot be compared with it, is said on DONE ---
+off_pin() { # service, its pin
+    equals "$1 on an older image, by hand, exits" "${RUN_RC}" 0
+    contains "$1 on an older image is named with its pin" "${OUT}" "NOT ON ITS PIN $1: it runs [sha256:older-$1], docker-compose.yml names [$2]"
+    contains "$1 on an older image points at its step" "${OUT}" "see .claude/commands/$1-step.md"
+    contains "$1 on an older image is on DONE, alone" "${OUT}" " verify backend-only $1-not-on-its-pin log "
+}
+pin_unknown() { # what, service, what it runs, what is pinned
+    equals "$1, by hand, exits" "${RUN_RC}" 0
+    contains "$1 is a red line" "${OUT}" "RED: PIN UNKNOWN $2: it runs [$3], docker-compose.yml names [$4]"
+    contains "$1 is red on DONE, alone" "${OUT}" " verify backend-only RED $2-pin-unknown log "
+}
+if cf_case_wanted postgres-off-pin; then
+fixture postgres-off-pin
+OFF_PIN=postgres
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/postgres-off-pin/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/postgres-off-pin/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+off_pin postgres 'postgres:1.2.3@sha256:pg-pin'
+cf_case_end
+fi # postgres-off-pin
+
+if cf_case_wanted redis-off-pin; then
+fixture redis-off-pin
+OFF_PIN=redis
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/redis-off-pin/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/redis-off-pin/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+off_pin redis 'redis:4.5.6@sha256:redis-pin'
+cf_case_end
+fi # redis-off-pin
+
+if cf_case_wanted postgres-gone; then
+fixture postgres-gone
+GONE=postgres
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/postgres-gone/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/postgres-gone/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_unknown 'a postgres with no container' postgres unknown 'postgres:1.2.3@sha256:pg-pin'
+cf_case_end
+fi # postgres-gone
+
+if cf_case_wanted redis-gone; then
+fixture redis-gone
+GONE=redis
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/redis-gone/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/redis-gone/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_unknown 'a redis with no container' redis unknown 'redis:4.5.6@sha256:redis-pin'
+cf_case_end
+fi # redis-gone
+
+if cf_case_wanted postgres-unnamed; then
+fixture postgres-unnamed
+sed -i '/image: postgres:/d' "${CASE}/compose/docker-compose.yml"
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/postgres-unnamed/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/postgres-unnamed/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_unknown 'an export naming no postgres' postgres sha256:pinned-postgres nothing
+cf_case_end
+fi # postgres-unnamed
+
+if cf_case_wanted redis-unnamed; then
+fixture redis-unnamed
+sed -i '/image: redis:/d' "${CASE}/compose/docker-compose.yml"
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/redis-unnamed/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/redis-unnamed/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_unknown 'an export naming no redis' redis sha256:pinned-redis nothing
+cf_case_end
+fi # redis-unnamed
+
 # --- the bases a rebuild uses are pulled before STEP 1, logged, and never needed after it ---
 pulls() { logged docker.argv | grep '^pull '; }
+PIN_PULLS=$'pull postgres:1.2.3@sha256:pg-pin\npull redis:4.5.6@sha256:redis-pin'
 if cf_case_wanted base-pull; then
 fixture base-pull docker
 deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-pull/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-pull/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-equals 'a rebuild pulls every base its Dockerfiles name' "$(pulls)" $'pull nginx\npull php'
+equals 'a rebuild pulls every base its Dockerfiles name' "$(pulls)" $'pull nginx\npull php\n'"${PIN_PULLS}"
 equals 'and pulls them before STEP 1 moves the tree' \
-    "$(printf '%s\n' "${OUT}" | grep -E '^(BASE|STEP 1 rollback) ' | cut -d' ' -f1-2 | tr '\n' '|')" 'BASE nginx|BASE php|STEP 1|'
+    "$(printf '%s\n' "${OUT}" | grep -E '^(BASE|STEP 1 rollback) ' | cut -d' ' -f1-2 | tr '\n' '|')" \
+    'BASE nginx|BASE php|BASE postgres:1.2.3@sha256:pg-pin|BASE redis:4.5.6@sha256:redis-pin|STEP 1|'
 contains 'each base digest is logged on its BASE line' "${OUT}" 'BASE php php@sha256:digest-of-php'
 cf_case_end
 fi # base-pull
@@ -1154,7 +1252,7 @@ deploy_ready
 OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-stages/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-stages/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
-equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1'
+equals 'a build stage, scratch and a --platform flag are not pulled as bases' "$(pulls)" $'pull nginx\npull php:1\n'"${PIN_PULLS}"
 cf_case_end
 fi # base-stages
 
@@ -1172,7 +1270,7 @@ OUT="$(deploy_env
     PATH=/srv/deploy-test/orbit/base-refs/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     /bin/bash /srv/deploy-test/orbit/base-refs/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 equals 'COPY --from and RUN --mount from= images are pulled, on continued lines too; stages and indices are not' "$(pulls)" \
-    $'pull composer:2\npull example/copied:1\npull example/mounted:1\npull nginx\npull node:22\npull php:1'
+    $'pull composer:2\npull example/copied:1\npull example/mounted:1\npull nginx\npull node:22\npull php:1\n'"${PIN_PULLS}"
 cf_case_end
 fi # base-refs
 
@@ -1187,6 +1285,44 @@ contains 'a Dockerfile naming no base is refused' "${OUT}" 'buildcheck/docker/ap
 equals 'a Dockerfile naming no base: STEP 1 never ran' "$(logged heavy.argv)" ''
 cf_case_end
 fi # base-none
+
+pin_refused() { # what, database
+    contains "$1 is refused" "${OUT}" "REFUSED: the exported docker-compose.yml does not name one $2 image, so nothing moved"
+    equals "$1: exits as a refusal" "${RUN_RC}" 1
+    equals "$1: STEP 1 never ran" "$(logged heavy.argv)" ''
+}
+if cf_case_wanted pin-missing-postgres; then
+fixture pin-missing-postgres docker
+sed -i '/image: postgres:/d' "${CASE}/compose/docker-compose.yml"
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/pin-missing-postgres/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/pin-missing-postgres/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_refused 'a rebuild whose export names no postgres' postgres
+cf_case_end
+fi # pin-missing-postgres
+
+if cf_case_wanted pin-missing-redis; then
+fixture pin-missing-redis docker
+sed -i '/image: redis:/d' "${CASE}/compose/docker-compose.yml"
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/pin-missing-redis/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/pin-missing-redis/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_refused 'a rebuild whose export names no redis' redis
+cf_case_end
+fi # pin-missing-redis
+
+if cf_case_wanted pin-twice; then
+fixture pin-twice docker
+sed -i '0,/redis:4.5.6/s//redis:4.5.7/' "${CASE}/compose/docker-compose.yml"
+deploy_ready
+OUT="$(deploy_env
+    PATH=/srv/deploy-test/orbit/pin-twice/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/pin-twice/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
+pin_refused 'a rebuild whose export names two redis images' redis
+cf_case_end
+fi # pin-twice
 
 if cf_case_wanted base-pull-hangs; then
 fixture base-pull-hangs docker
@@ -1235,6 +1371,10 @@ equals 'a --gated-by-hand rescue pulls no base' "$(pulls)" ''
 contains 'and rebuilds on the bases the box has' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
 RUNBOOK="${DEPLOY_MD:-${SCRIPT_DIR}/../.claude/commands/deploy.md}"
 contains 'the runbook rollback rebuilds without pulling' "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}")" 'build --pull=false'
+equals 'a rescue that rebuilds cannot recreate a database either' "$(ups_and_runs)" "${UPS_45}"
+equals 'nor can the runbook rollback, by the ups it names' \
+    "$(sed -n '/^## Rollback/,$p' "${RUNBOOK}" | sed 's/^ *//' | grep -E '^docker compose .* up ' | tr '\n' '|')" \
+    'docker compose -f docker-compose.yml up -d --no-deps app horizon scheduler|docker compose -f docker-compose.yml up -d --no-deps --force-recreate web|'
 cf_case_end
 fi # base-by-hand
 
@@ -1916,6 +2056,30 @@ contains 'heavy-work waits no longer than the freshness window left' "$(logged h
 contains 'the job re-judges freshness once it has the slot' "$(cat "${LOGS}"/*.log 2>/dev/null)" "-le $(( FM_TS + 1800 )) ] || { echo \"TOO LATE:"
 cf_case_end
 fi # fm-good
+
+if cf_case_wanted fm-off-pin; then
+fm_case fm-off-pin good
+OFF_PIN=redis
+deploy_ready
+OUT="$(MERGE_SHA=''; deploy_env
+    PATH=/srv/deploy-test/orbit/fm-off-pin/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/fm-off-pin/scripts/deploy.sh --from-main 2>&1)"; deploy_done
+equals 'from main, a database off its pin still exits' "${RUN_RC}" 0
+contains 'from main, a database off its pin is on DONE' "$(printf '%s\n' "${OUT}" | grep '^DONE #')" ' redis-not-on-its-pin'
+cf_case_end
+fi # fm-off-pin
+
+if cf_case_wanted fm-pin-unknown; then
+fm_case fm-pin-unknown good
+GONE=redis
+deploy_ready
+OUT="$(MERGE_SHA=''; deploy_env
+    PATH=/srv/deploy-test/orbit/fm-pin-unknown/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    /bin/bash /srv/deploy-test/orbit/fm-pin-unknown/scripts/deploy.sh --from-main 2>&1)"; deploy_done
+equals 'from main, a pin that cannot be compared exits' "${RUN_RC}" 3
+contains 'from main, a pin that cannot be compared is red on DONE' "$(printf '%s\n' "${OUT}" | grep '^DONE #')" ' RED redis-pin-unknown'
+cf_case_end
+fi # fm-pin-unknown
 
 if cf_case_wanted fm-docs; then
 fm_case fm-docs good
