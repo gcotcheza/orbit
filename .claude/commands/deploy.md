@@ -182,7 +182,7 @@ The count must print `0`. Record the rollback: the first block, then, only if it
 ```
 
 It prints `ROLLBACK <sha> recorded` or `REFUSED: …`. Then **rebuild what the deploy built**: step 4.5's
-`build --pull=false` and recreate if `docker/` or `docker-compose.yml` moved, assets, `build:retain`, `view:clear`, the drain,
+`build --pull=false` and both its `up` lines, `--no-deps` included (decision: no-deploy-recreates-a-database), if `docker/` or `docker-compose.yml` moved, assets, `build:retain`, `view:clear`, the drain,
 the four restarts, the `verify.sh` blocks.
 
 **The revert PR, from a root-owned private clone, never this tree:**

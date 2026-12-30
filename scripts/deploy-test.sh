@@ -920,8 +920,8 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-docker/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "docker moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
 cf_case_end
 fi # moved-docker
 
@@ -933,8 +933,8 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-compose/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "compose moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
 cf_case_end
 fi # moved-compose
 
@@ -946,8 +946,8 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-webimage/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains "webimage moving recreates rather than restarts" "${OUT}" 'conditional steps ran: 4.5'
 contains 'and every built image is rebuilt' "$(logged compose.argv)" 'build --pull=false app horizon scheduler web'
-contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d app horizon scheduler'
-contains 'and web after them' "$(logged compose.argv)" 'up -d --force-recreate web'
+contains 'and the three containers on that image are recreated' "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
+contains 'and web after them' "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
 cf_case_end
 fi # moved-webimage
 
@@ -959,12 +959,12 @@ OUT="$(deploy_env
     /bin/bash /srv/deploy-test/orbit/moved-docker-order/scripts/deploy.sh "${PR_NUMBER}" 2>&1)"; deploy_done
 contains 'docker/app moving rebuilds the image' "${OUT}" 'conditional steps ran: 4.5'
 contains 'and the three containers on that image are recreated, never restarted alone' \
-    "$(logged compose.argv)" 'up -d app horizon scheduler'
+    "$(logged compose.argv)" 'up -d --no-deps app horizon scheduler'
 contains 'and web is recreated after them, because nginx resolves app once at start' \
-    "$(logged compose.argv)" 'up -d --force-recreate web'
+    "$(logged compose.argv)" 'up -d --no-deps --force-recreate web'
 equals 'the images are built before anything is recreated' \
     "$(logged compose.argv | grep -E '^(build|up -d)' | tr '\n' '|')" \
-    'build --pull=false app horizon scheduler web|up -d app horizon scheduler|up -d --force-recreate web|'
+    'build --pull=false app horizon scheduler web|up -d --no-deps app horizon scheduler|up -d --no-deps --force-recreate web|'
 cf_case_end
 fi # moved-docker-order
 

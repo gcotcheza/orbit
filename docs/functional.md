@@ -29,7 +29,8 @@ euros.
 - A wrong email and a wrong password get the same answer, so the screen never
   says which one was wrong. The sentence is the server's standard
   authentication-failed text.
-- Five attempts a minute per email and address. Past that: "Too many attempts.
+- Five attempts a minute per email and address, and twenty a minute from one
+  connection whatever the email. Past either: "Too many attempts.
   Wait a minute, then try again."
 - If the page sat open until its session expired: "This page went stale. Reload
   it and sign in again."

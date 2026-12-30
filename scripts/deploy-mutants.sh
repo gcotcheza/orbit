@@ -501,6 +501,12 @@ mutant 'the web image is not rebuilt' deploy.sh \
 mutant 'the build after STEP 1 pulls its base again' deploy.sh \
     's#^    \$COMPOSE build --pull=false app#    $COMPOSE build app#' \
     'and every built image is rebuilt' 'and rebuilds on the bases the box has'
+mutant 'the rebuild ups the three with their databases' deploy.sh \
+    's#^    \$COMPOSE up -d --no-deps app horizon scheduler$#    $COMPOSE up -d app horizon scheduler#' \
+    'and the three containers on that image are recreated'
+mutant 'the rebuild ups web with its databases' deploy.sh \
+    's#^    \$COMPOSE up -d --no-deps --force-recreate web$#    $COMPOSE up -d --force-recreate web#' \
+    'and web after them'
 mutant 'the bases are never pulled before STEP 1' deploy.sh \
     '/^    pull_bases$/d' \
     'a rebuild pulls every base its Dockerfiles name' 'and pulls them before STEP 1 moves the tree'

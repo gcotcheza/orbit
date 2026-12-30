@@ -13,15 +13,47 @@ final class AppImagePackagesAreCurrentTest extends TestCase
 {
     private const APK_DATABASE = '/lib/apk/db/installed';
 
-    /** Card 1263: CVE-2026-11979, 86138-86140, 86142-86144 (libxml2), 111497 (brotli), 92392 (curl). */
+    /**
+     * Card 1263: CVE-2026-11979, 86138-86140, 86142-86144 (libxml2), 111497 (brotli), 92392 (curl).
+     * Card 2055: busybox and zlib, as Alpine 3.24 numbers its fixed releases.
+     */
     private const FLOORS = [
         'libxml2'     => '2.13.9-r5',
         'brotli-libs' => '1.2.1-r0',
         'curl'        => '8.23.0-r0',
         'libcurl'     => '8.23.0-r0',
+        'busybox'     => '1.37.0-r35',
+        'zlib'        => '1.4-r0',
     ];
 
     private const WEB_FLOORS_SCRIPT = __DIR__.'/../../../scripts/stock-image-floors.sh';
+
+    private const WEB_DOCKERFILE = __DIR__.'/../../../docker/web/Dockerfile';
+
+    #[Test]
+    public function the_app_image_runs_the_alpine_release_the_floors_were_read_for(): void
+    {
+        $this->assertMatchesRegularExpression(
+            '/^3\.24\.\d+$/',
+            trim((string) file_get_contents('/etc/alpine-release')),
+            'The app image is not on Alpine 3.24. On 3.25 busybox has a higher number without the fix, so its '
+            .'floor passes while the hole is open: a move to 3.25 must set its own busybox floor (card 2055).'
+        );
+    }
+
+    #[Test]
+    public function the_web_dockerfile_raises_each_package_to_its_floor(): void
+    {
+        preg_match('/^RUN apk add --no-cache --upgrade (.*)$/m', (string) file_get_contents(self::WEB_DOCKERFILE), $layer);
+        preg_match_all("/'([a-z0-9-]+)>=([^']+)'/", $layer[1] ?? '', $raised);
+
+        $this->assertSame(
+            self::FLOORS,
+            array_combine($raised[1], $raised[2]),
+            'docker/web/Dockerfile does not raise every floored package to its floor, so the web image ships '
+            .'whatever its nginx tag carries.'
+        );
+    }
 
     #[Test]
     public function the_web_image_check_holds_the_same_floors(): void
