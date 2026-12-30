@@ -51,7 +51,7 @@ Full log: `/root/personal-vps-deploys/orbit/<utc>-pr<N>.log`.
 | `VERIFY --backend-only` / `VERIFY full` | bundle not rebuilt / rebuilt and served |
 | `HOST VHOST NEEDED, NOT RUN …` | by hand: `docs/GO-LIVE.md`, "The vhost, later". From deploy-on-merge: `RED: HOST VHOST NEEDED <sha>`, nothing moved; deploy by hand |
 | `DONE #N live <full merge sha> was … gated … root-owned 0 verify …` | finished; `root-owned` must read `0` |
-| `DONE … <db>-not-on-its-pin` / `RED <db>-pin-unknown` | no failure, move it by hand: [postgres](postgres-step.md), [redis](redis-step.md) / one side was unreadable. A missing one fails earlier (Postgres at `migrate`, Redis by `VERIFY`); no rollback brings it back, its page does |
+| `DONE … <db>-not-on-its-pin` / `RED <db>-pin-unknown` | no failure, move it by hand: [postgres](postgres-step.md), [redis](redis-step.md) / unreadable: see its page. A missing one fails earlier (Postgres at `migrate`, Redis by `VERIFY`); no rollback brings it back, its page does |
 | `PAPERWORK PR #N deployed …` | backlog, handoff, fleet-docs page |
 | `REFUSED: git did not answer in Ns: …` / `STOP: git did not answer in Ns while the classifier read …` | nothing moved; find why git hangs first |
 | `STEP 1 FAILED: git did not answer in Ns …` / `NOT LANDED: git did not answer …` | read `git status` as `orbit`; roll back to the `STEP 1` sha |

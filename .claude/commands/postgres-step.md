@@ -197,10 +197,12 @@ socket alone, so `--wait` may report healthy too early.
   [ "$DUMPED" = "$SAVED" ] || { echo "STOP: the dump holds '$DUMPED' (tables, rows), the saved pair is '$SAVED'; nothing was touched"; exit 1; }
   VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}' "$(docker compose -p orbit -f docker-compose.yml ps -aq postgres)")"
   [ -n "$VOLUME" ] || { echo "STOP: cannot read postgres's volume; nothing was touched"; exit 1; }
+  EARLIER="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql:ro "$OLD" -euc 'for data in /var/lib/postgresql/set-aside-*/data; do [ ! -d "$data" ] || printf "%s " "${data%/data}"; done' </dev/null)" || { echo "STOP: cannot read which folders the volume $VOLUME already holds; nothing was touched"; exit 1; }
   docker compose -p orbit -f docker-compose.yml stop -t 120 app horizon scheduler postgres || { echo "STOP: could not stop app, horizon, scheduler and postgres; no file was moved; see docker compose ps, then run this block again"; exit 1; }
   ASIDE="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql "$OLD" -euc 'aside="/var/lib/postgresql/set-aside-$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -m 700 "${aside:?}"; [ ! -e /var/lib/postgresql/18/docker ] || mv /var/lib/postgresql/18/docker "${aside:?}/data"; echo "${aside:?}"' </dev/null)" || { echo "STOP: the data directory was not set aside; app, horizon, scheduler and postgres stand still; run this block again"; exit 1; }
-  echo "the newer data is set aside in the volume $VOLUME as $ASIDE; starting $OLD on an empty directory"
   KEPT="the newer data is in $ASIDE; the last block on this page puts it back"
+  [ -z "$EARLIER" ] || KEPT="$ASIDE holds what this run found, if anything; earlier folders with data: $EARLIER; the first one made since the move of $DIR holds the newer data, and the last block on this page puts one back"
+  echo "in the volume $VOLUME: $KEPT; starting $OLD on an empty directory"
   docker compose -p orbit -f docker-compose.yml -f "$DIR/old-image.yml" up -d --no-deps -t 120 --wait --wait-timeout 180 postgres || { echo "STOP: $OLD did not come up healthy on an empty directory; app, horizon and scheduler stand still; $KEPT"; exit 1; }
   for _ in $(seq 1 60); do docker compose -p orbit -f docker-compose.yml exec -T postgres pg_isready -q -h 127.0.0.1 </dev/null && break; sleep 2; done
   docker compose -p orbit -f docker-compose.yml exec -T postgres pg_isready -q -h 127.0.0.1 </dev/null || { echo "STOP: postgres does not answer on 127.0.0.1; app, horizon and scheduler stand still; $KEPT"; exit 1; }
@@ -210,7 +212,7 @@ socket alone, so `--wait` may report healthy too early.
   BACK="$(docker compose -p orbit -f docker-compose.yml exec -T postgres sh -c 'psql -X -qAt -F " " -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' <"$DIR/count.sql")"
   [ "$BACK" = "$SAVED" ] || { echo "STOP: the restored database holds '$BACK' (tables, rows), the saved pair is '$SAVED'; app, horizon and scheduler stand still; $KEPT"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate app horizon scheduler && docker compose -p orbit -f docker-compose.yml restart web || { echo "STOP: postgres is back on $OLD with the dump, but app, horizon, scheduler or web did not start; see docker compose ps; $KEPT"; exit 1; }
-  echo "postgres is back on $OLD with the dump of $DIR: $BACK (tables, rows); the newer data is set aside as $ASIDE"
+  echo "postgres is back on $OLD with the dump of $DIR: $BACK (tables, rows); $KEPT"
 )
 ```
 
@@ -230,6 +232,10 @@ be older than the one that last ran on it:
 
 If you do not know which, stop and find out first: `old` on files the pin wrote is route (a), which
 is not tried, and here it would run with no fresh dump.
+
+If this block breaks off, run it again with the same three values: it sees whether the data was
+already moved back, and then goes on to the start. Do not use "If the move block broke off" here:
+that one can start the image of route (b) on newer files.
 
 **Never run; not for production before one trial.**
 
@@ -256,17 +262,24 @@ is not tried, and here it would run with no fresh dump.
   docker image inspect "$STARTS" >/dev/null 2>&1 || docker pull -q "$STARTS" >/dev/null || { echo "STOP: cannot pull $STARTS; nothing was touched"; exit 1; }
   VOLUME="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql"}}{{.Name}}{{end}}{{end}}' "$(docker compose -p orbit -f docker-compose.yml ps -aq postgres)")"
   [ -n "$VOLUME" ] || { echo "STOP: cannot read postgres's volume; nothing was touched"; exit 1; }
-  docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql:ro "$STARTS" -euc '[ "$(cat "${1:?}/data/PG_VERSION")" = 18 ]' sh "$FROM" </dev/null || { echo "STOP: $FROM/data is not a version 18 data directory in the volume $VOLUME; nothing was touched"; exit 1; }
+  # The move below notes the directory's inode, so a second run knows its own data in 18/docker.
+  STATE="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql:ro "$STARTS" -euc 'here=/var/lib/postgresql/18/docker; if [ -e "${1:?}/data" ]; then [ "$(cat "$1/data/PG_VERSION")" = 18 ]; echo aside; elif [ -s "$1/inode" ] && [ "$(cat "$1/inode")" = "$(stat -c %i "$here")" ]; then [ "$(cat "$here/PG_VERSION")" = 18 ]; echo back; fi' sh "$FROM" </dev/null)" || STATE=unreadable
+  [ "$STATE" = aside ] || [ "$STATE" = back ] || { echo "STOP: $FROM/data is not a version 18 data directory in the volume $VOLUME, and no earlier run moved it back; nothing was touched"; exit 1; }
   docker compose -p orbit -f docker-compose.yml stop -t 120 app horizon scheduler postgres || { echo "STOP: could not stop app, horizon, scheduler and postgres; no file was moved; see docker compose ps, then run this block again"; exit 1; }
-  ASIDE="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql "$STARTS" -euc 'aside="/var/lib/postgresql/set-aside-$(date -u +%Y%m%dT%H%M%SZ)"; mkdir -m 700 "${aside:?}"; [ ! -e /var/lib/postgresql/18/docker ] || mv /var/lib/postgresql/18/docker "${aside:?}/data"; [ ! -e /var/lib/postgresql/18/docker ]; mv "${1:?}/data" /var/lib/postgresql/18/docker; echo "${aside:?}"' sh "$FROM" </dev/null)" || { echo "STOP: $FROM/data was not put back; app, horizon, scheduler and postgres stand still; nothing was deleted; run this block again"; exit 1; }
-  echo "$FROM/data is back as 18/docker; what stood there is in $ASIDE; starting $STARTS"
+  AGAIN="run this block again with the same values"
+  if [ "$STATE" = aside ]; then
+    ASIDE="$(docker run --rm -i --entrypoint sh --network none --user 0:0 -v "$VOLUME":/var/lib/postgresql "$STARTS" -euc 'aside="/var/lib/postgresql/set-aside-$(date -u +%Y%m%dT%H%M%SZ)"; stat -c %i "${1:?}/data" >"${1:?}/inode"; mkdir -m 700 "${aside:?}"; [ ! -e /var/lib/postgresql/18/docker ] || mv /var/lib/postgresql/18/docker "${aside:?}/data"; [ ! -e /var/lib/postgresql/18/docker ]; mv "${1:?}/data" /var/lib/postgresql/18/docker; echo "${aside:?}"' sh "$FROM" </dev/null)" || { echo "STOP: putting $FROM/data back did not finish; app, horizon, scheduler and postgres stand still; nothing was deleted; $AGAIN"; exit 1; }
+  else
+    ASIDE="a set-aside folder an earlier run of this block made"
+  fi
+  echo "$FROM/data is back as 18/docker; what stood there, if anything, is in $ASIDE; starting $STARTS"
   if [ "$IMAGE" = pin ]; then
     docker compose -p orbit -f docker-compose.yml up -d --no-deps -t 120 --wait --wait-timeout 180 postgres
   else
     docker compose -p orbit -f docker-compose.yml -f "$DIR/old-image.yml" up -d --no-deps -t 120 --wait --wait-timeout 180 postgres
-  fi || { echo "STOP: postgres did not come up healthy on $STARTS; app, horizon and scheduler stand still; the data of $FROM is now 18/docker, what stood there is in $ASIDE; see docker compose logs postgres"; exit 1; }
+  fi || { echo "STOP: postgres did not come up healthy on $STARTS; app, horizon and scheduler stand still; the data of $FROM is now 18/docker, what stood there is in $ASIDE; see docker compose logs postgres, then $AGAIN"; exit 1; }
   NOW="$(docker inspect -f '{{.Image}}' "$(docker compose -p orbit -f docker-compose.yml ps -q postgres)")"
-  [ -n "$NOW" ] && [ "$NOW" = "$(docker image inspect -f '{{.Id}}' "$STARTS")" ] || { echo "STOP: postgres runs image '$NOW', not $STARTS; app, horizon and scheduler stand still; what stood in 18/docker is in $ASIDE"; exit 1; }
+  [ -n "$NOW" ] && [ "$NOW" = "$(docker image inspect -f '{{.Id}}' "$STARTS")" ] || { echo "STOP: postgres runs image '$NOW', not $STARTS; app, horizon and scheduler stand still; what stood in 18/docker is in $ASIDE; $AGAIN"; exit 1; }
   MIGRATED="$(docker compose -p orbit -f docker-compose.yml exec -T postgres sh -c 'psql -X -qAt -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "select count(*) from migrations"' </dev/null)"
   [[ "$MIGRATED" =~ ^[1-9][0-9]*$ ]] || { echo "STOP: the table migrations holds no row, or cannot be read ('$MIGRATED'), so $FROM did not hold Orbit's data; app, horizon and scheduler stand still; what stood in 18/docker is in $ASIDE"; exit 1; }
   docker compose -p orbit -f docker-compose.yml up -d --no-deps --no-recreate app horizon scheduler && docker compose -p orbit -f docker-compose.yml restart web || { echo "STOP: postgres runs on the data of $FROM, but app, horizon, scheduler or web did not start; see docker compose ps; what stood in 18/docker is in $ASIDE"; exit 1; }

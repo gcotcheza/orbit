@@ -141,7 +141,8 @@ run_mutant() {
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
     if cmp -s "${PRISTINE}/${target}" "${dir}/scripts/${target}" \
-        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
+        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; } \
+        || cmp -s "${PRISTINE_RUNBOOK}/${target#../.claude/commands/}" "${dir}/scripts/${target}"; then
         printf 'BROKEN %s: the mutation changed nothing in %s\n' "${name}" "${target}"
         missed=$((missed + 1))
         return
