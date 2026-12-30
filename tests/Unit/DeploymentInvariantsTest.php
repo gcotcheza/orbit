@@ -81,7 +81,7 @@ final class DeploymentInvariantsTest extends TestCase
 
     /**
      * Root-run redis left /data root-owned at 0600; redis as 2999 cannot open
-     * its AOF unless the one-shot hands the volume over first, on every `up`.
+     * its AOF unless the one-shot hands the volume over before an `up` starts it.
      */
     #[Test]
     public function redis_starts_only_after_its_volume_is_handed_to_it(): void

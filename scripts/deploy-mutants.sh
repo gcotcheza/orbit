@@ -141,7 +141,8 @@ run_mutant() {
     # A sed that matched nothing leaves the guard intact, so the harness passes
     # while testing nothing. docs/DECISIONS.md, the-mutant-harness-is-a-gate-step
     if cmp -s "${PRISTINE}/${target}" "${dir}/scripts/${target}" \
-        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; }; then
+        || { [ ! -e "${PRISTINE}/${target}" ] && cmp -s "${PRISTINE_LIB}/${target#lib/deploy/}" "${dir}/scripts/${target}"; } \
+        || cmp -s "${PRISTINE_RUNBOOK}/${target#../.claude/commands/}" "${dir}/scripts/${target}"; then
         printf 'BROKEN %s: the mutation changed nothing in %s\n' "${name}" "${target}"
         missed=$((missed + 1))
         return
@@ -501,6 +502,56 @@ mutant 'the web image is not rebuilt' deploy.sh \
 mutant 'the build after STEP 1 pulls its base again' deploy.sh \
     's#^    \$COMPOSE build --pull=false app#    $COMPOSE build app#' \
     'and every built image is rebuilt' 'and rebuilds on the bases the box has'
+mutant 'the rebuild ups the three with their databases' deploy.sh \
+    's#^    \$COMPOSE up -d --no-deps app horizon scheduler$#    $COMPOSE up -d app horizon scheduler#' \
+    'and with images built, no up or run can recreate a database' 'a rescue that rebuilds cannot recreate a database either'
+mutant 'the rebuild ups web with its databases' deploy.sh \
+    's#^    \$COMPOSE up -d --no-deps --force-recreate web$#    $COMPOSE up -d --force-recreate web#' \
+    'and with images built, no up or run can recreate a database' 'a rescue that rebuilds cannot recreate a database either'
+mutant 'the runbook rollback ups the three with their databases' ../.claude/commands/deploy.md \
+    's#^docker compose -f docker-compose.yml up -d --no-deps app horizon#docker compose -f docker-compose.yml up -d app horizon#' \
+    'nor can the runbook rollback, by the ups it names'
+mutant 'the runbook rollback ups web with its databases' ../.claude/commands/deploy.md \
+    's#^docker compose -f docker-compose.yml up -d --no-deps --force-recreate web#docker compose -f docker-compose.yml up -d --force-recreate web#' \
+    'nor can the runbook rollback, by the ups it names'
+mutant 'the database pins are not pulled with the bases' deploy.sh \
+    '/^    for f in postgres redis; do$/,/^    done$/{/bases+=/d}' \
+    'a rebuild pulls every base its Dockerfiles name' 'and pulls them before STEP 1 moves the tree'
+mutant 'an export naming no database image passes' deploy.sh \
+    's/\(n.\*\)|..) refuse "the exported/\1) refuse "the exported/' \
+    'a rebuild whose export names no postgres is refused' 'a rebuild whose export names no redis is refused'
+mutant 'an export naming two images of one database passes' deploy.sh \
+    's/\*[$].\\n.\*|\(..) refuse "the exported\)/\1/' \
+    'a rebuild whose export names two redis images is refused'
+mutant 'postgres is never compared with its pin' deploy.sh \
+    '/^    verify_pin postgres$/d' \
+    'a postgres on its pin is a VERIFY line' 'postgres on an older image is on DONE, alone'
+mutant 'redis is never compared with its pin' deploy.sh \
+    '/^    verify_pin redis$/d' \
+    'a redis on its pin is a VERIFY line' 'redis on an older image is on DONE, alone' \
+    'from main, a pin that cannot be compared exits'
+mutant 'any image passes for the pinned one' deploy.sh \
+    's/elif \[ "\$runs" = "\$wants" \]; then/elif true; then/' \
+    'postgres on an older image is named with its pin' 'redis on an older image is named with its pin'
+mutant 'no image passes for the pinned one' deploy.sh \
+    's/elif \[ "\$runs" = "\$wants" \]; then/elif false; then/' \
+    'a postgres on its pin is a VERIFY line' 'a redis on its pin is a VERIFY line' \
+    'and with both on their pins DONE ends at the verify mode'
+mutant 'a database off its pin is not on DONE' deploy.sh \
+    '/^        EXTRA_DONE="\$EXTRA_DONE \$1-not-on-its-pin"$/d' \
+    'postgres on an older image is on DONE, alone' 'redis on an older image is on DONE, alone' \
+    'from main, a database off its pin is on DONE'
+mutant 'a pin that cannot be compared is not kept for DONE' deploy.sh \
+    '/^        PIN_RED="\$PIN_RED RED \$1-pin-unknown"$/d' \
+    'a postgres with no container is red on DONE, alone' 'a redis with no container is red on DONE, alone' \
+    'from main, a pin that cannot be compared exits'
+mutant 'the RED pin words never reach DONE' deploy.sh \
+    '/^    EXTRA_DONE="\$EXTRA_DONE\$PIN_RED"$/d' \
+    'a redis with no container is red on DONE, alone' 'from main, a pin that cannot be compared exits'
+mutant 'a RED pin word comes before a harmless one' deploy.sh \
+    's/^        PIN_RED="\$PIN_RED RED /        EXTRA_DONE="$EXTRA_DONE RED /' \
+    'with one database gone and the other off its pin, the RED word is last on DONE' \
+    "and root's record holds the RED word alone"
 mutant 'the bases are never pulled before STEP 1' deploy.sh \
     '/^    pull_bases$/d' \
     'a rebuild pulls every base its Dockerfiles name' 'and pulls them before STEP 1 moves the tree'

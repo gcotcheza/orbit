@@ -42,6 +42,13 @@ moved-pkgjson
 moved-npmrc
 moved-publicbuild
 moved-nothing
+postgres-off-pin
+redis-off-pin
+postgres-gone
+redis-gone
+postgres-unnamed
+redis-unnamed
+gone-and-off-pin
 base-pull
 base-pull-fails
 base-arg
@@ -49,6 +56,9 @@ base-no-digest
 base-stages
 base-refs
 base-none
+pin-missing-postgres
+pin-missing-redis
+pin-twice
 base-pull-hangs
 base-no-export
 base-diff-fails
@@ -93,6 +103,8 @@ stall-nothing
 stall-classifier
 fm-usage
 fm-good
+fm-off-pin
+fm-pin-unknown
 fm-docs
 fm-docs-down
 fm-docs-noff
