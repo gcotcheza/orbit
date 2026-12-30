@@ -104,7 +104,7 @@ final class ToolchainPinsTest extends TestCase
 
         $this->assertIsString($platform, 'composer.json declares no config.platform.php.');
         $this->assertSame(
-            $this->matched('/^FROM php:(\S+)-fpm-alpine\s*$/m', 'docker/app/Dockerfile'),
+            $this->matched('/^FROM php:(\S+)-fpm-alpine3\.24\s*$/m', 'docker/app/Dockerfile'),
             $platform,
             "composer.json resolves for PHP '{$platform}', which is not the PHP the app "
             .'image is built from. Composer would pick packages for a PHP the site does not run.'
@@ -112,13 +112,13 @@ final class ToolchainPinsTest extends TestCase
     }
 
     #[Test]
-    public function the_app_image_pins_its_card_1263_package_floors(): void
+    public function the_app_image_pins_its_package_floors(): void
     {
         $this->assertMatchesRegularExpression(
             '/^\s*apk add --no-cache \'libxml2>=2\.13\.9-r5\' \'brotli-libs>=1\.2\.1-r0\' '
-            .'\'curl>=8\.23\.0-r0\' \'libcurl>=8\.23\.0-r0\'; \\\\$/m',
+            .'\'curl>=8\.23\.0-r0\' \'libcurl>=8\.23\.0-r0\' \'busybox>=1\.37\.0-r35\' \'zlib>=1\.4-r0\'; \\\\$/m',
             $this->read('docker/app/Dockerfile'),
-            'docker/app/Dockerfile no longer holds libxml2, brotli-libs, curl and libcurl at their card 1263 '
+            'docker/app/Dockerfile no longer holds libxml2, brotli-libs, curl and libcurl (card 1263), busybox and zlib (card 2055) at their '
             .'floors, so the image can ship the base image\'s vulnerable ones. The quotes keep `>` from being a redirect.'
         );
     }
