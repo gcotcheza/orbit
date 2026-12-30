@@ -3,8 +3,8 @@
 #   bash scripts/stock-image-floors.sh <image>…
 set -uo pipefail
 
-# Card 1263's floors, which tests/Unit/Standards/AppImagePackagesAreCurrentTest holds for the app image.
-FLOORS=(libxml2=2.13.9-r5 brotli-libs=1.2.1-r0 curl=8.23.0-r0 libcurl=8.23.0-r0)
+# Cards 1263's and 2055's floors, which tests/Unit/Standards/AppImagePackagesAreCurrentTest holds for the app image.
+FLOORS=(libxml2=2.13.9-r5 brotli-libs=1.2.1-r0 curl=8.23.0-r0 libcurl=8.23.0-r0 busybox=1.37.0-r35 zlib=1.4-r0)
 
 if [ $# -eq 0 ]; then
     printf 'usage: stock-image-floors.sh <image>…\n' >&2

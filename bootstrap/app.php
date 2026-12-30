@@ -1,12 +1,17 @@
 <?php
 
 use Illuminate\Http\Request;
+use App\Http\Middleware\StartSession;
 use Illuminate\Support\Facades\Route;
 use Illuminate\Foundation\Application;
 use App\Http\Middleware\AuthenticateSession;
+use App\Http\Middleware\RefuseLargeGuestForm;
+use Illuminate\Validation\ValidationException;
 use Illuminate\Foundation\Configuration\Exceptions;
 use Illuminate\Foundation\Configuration\Middleware;
+use Illuminate\Routing\Middleware\ThrottleRequests;
 use Illuminate\Contracts\Auth\Middleware\AuthenticatesRequests;
+use Illuminate\Session\Middleware\StartSession as FrameworkStartSession;
 
 return Application::configure(basePath: dirname(__DIR__))
     ->withRouting(
@@ -49,7 +54,10 @@ return Application::configure(basePath: dirname(__DIR__))
         // device this one cannot reach (docs/BUSINESS-LOGIC.md §36).
         $middleware->web(append: [
             AuthenticateSession::class,
-        ]);
+        ], replace: [FrameworkStartSession::class => StartSession::class]);
+
+        // The router sorts `throttle:` to the front, and that limit reads the typed name whole.
+        $middleware->prependToPriorityList(before: ThrottleRequests::class, prepend: RefuseLargeGuestForm::class);
 
         // Runs before `auth`, which it does not by default — the router
         // sorts by priority, not by registration order (docs/BUSINESS-LOGIC.md §36).
@@ -64,4 +72,15 @@ return Application::configure(basePath: dirname(__DIR__))
         $exceptions->shouldRenderJsonWhen(
             fn (Request $request) => $request->is('api/*') || $request->expectsJson(),
         );
+
+        // Laravel's own redirect keeps the typed input in the session; no page here reads it back.
+        $exceptions->render(function (ValidationException $exception, Request $request) {
+            if ($exception->response !== null || $request->is('api/*') || $request->expectsJson()) {
+                return null;
+            }
+
+            // No last address is noted for a visitor; a guest form's own address shows that form.
+            return redirect($exception->redirectTo ?? url()->previous($request->user() === null ? $request->url() : false))
+                ->withErrors($exception->errors(), $exception->errorBag);
+        });
     })->create();

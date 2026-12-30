@@ -669,9 +669,9 @@ both:
   which is a claim a race cannot fake.
 
 **`auth.setup.js` is not an optimisation.** `POST /login` is throttled 5/min on
-`email|ip` and the throttle runs *before* validation. Eight specs each signing in
-for themselves is eight attempts from one address inside a minute, and the fifth
-onwards is a 429 — a suite that fails the way a brute-forcer does. Only
+`email|ip`, and 20/min on the connection, and the throttle runs *before*
+validation. Eight specs each signing in for themselves is eight attempts from one
+address inside a minute, and the fifth onwards is a 429 — a suite that fails the way a brute-forcer does. Only
 `login.spec.js` signs in for real, because signing in is what it is about.
 
 **One worker, no parallelism, no retries.** Every spec drives the same database;
