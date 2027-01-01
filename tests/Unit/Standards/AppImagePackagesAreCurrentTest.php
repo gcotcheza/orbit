@@ -26,6 +26,9 @@ final class AppImagePackagesAreCurrentTest extends TestCase
         'zlib'        => '1.4-r0',
     ];
 
+    /** Card 2208: the web image does not carry it, and a floor in that image's apk line would install it. */
+    private const APP_ONLY_FLOORS = ['sqlite-libs' => '3.54.1-r2'];
+
     private const WEB_FLOORS_SCRIPT = __DIR__.'/../../../scripts/stock-image-floors.sh';
 
     private const WEB_DOCKERFILE = __DIR__.'/../../../docker/web/Dockerfile';
@@ -81,7 +84,7 @@ final class AppImagePackagesAreCurrentTest extends TestCase
     /** @return iterable<string, array{string, string}> */
     public static function floors(): iterable
     {
-        foreach (self::FLOORS as $package => $floor) {
+        foreach ([...self::FLOORS, ...self::APP_ONLY_FLOORS] as $package => $floor) {
             yield $package => [$package, $floor];
         }
     }

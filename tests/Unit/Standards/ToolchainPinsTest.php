@@ -116,9 +116,9 @@ final class ToolchainPinsTest extends TestCase
     {
         $this->assertMatchesRegularExpression(
             '/^\s*apk add --no-cache \'libxml2>=2\.13\.9-r5\' \'brotli-libs>=1\.2\.1-r0\' '
-            .'\'curl>=8\.23\.0-r0\' \'libcurl>=8\.23\.0-r0\' \'busybox>=1\.37\.0-r35\' \'zlib>=1\.4-r0\'; \\\\$/m',
+            .'\'curl>=8\.23\.0-r0\' \'libcurl>=8\.23\.0-r0\' \'busybox>=1\.37\.0-r35\' \'zlib>=1\.4-r0\' \'sqlite-libs>=3\.54\.1-r2\'; \\\\$/m',
             $this->read('docker/app/Dockerfile'),
-            'docker/app/Dockerfile no longer holds libxml2, brotli-libs, curl and libcurl (card 1263), busybox and zlib (card 2055) at their '
+            'docker/app/Dockerfile no longer holds libxml2, brotli-libs, curl and libcurl (card 1263), busybox and zlib (card 2055) and sqlite-libs (card 2208) at their '
             .'floors, so the image can ship the base image\'s vulnerable ones. The quotes keep `>` from being a redirect.'
         );
     }
